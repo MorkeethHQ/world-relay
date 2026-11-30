@@ -295,6 +295,26 @@ export async function listTasks(): Promise<Task[]> {
   }
 }
 
+/** Expire only the lifecycle fields on the latest row, without replaying a cron snapshot. */
+export async function expireOpenTask(task: Task, requireUnclaimed: boolean): Promise<boolean> {
+  const redis = getRedis();
+  if (!redis) throw new Error("Task storage is unavailable");
+  const changed = await redis.eval(
+    `local raw = redis.call('GET', KEYS[1])
+     if not raw then return 0 end
+     local row = cjson.decode(raw)
+     if row.status ~= ARGV[1] or row.deadline ~= ARGV[2] then return 0 end
+     if row.status ~= 'open' and row.status ~= 'claimed' then return 0 end
+     if ARGV[3] == '1' and row.claimant and row.claimant ~= cjson.null then return 0 end
+     row.status = 'expired'
+     redis.call('SET', KEYS[1], cjson.encode(row))
+     return 1`,
+    [`${TASK_PREFIX}${task.id}`],
+    [task.status, task.deadline, requireUnclaimed ? "1" : "0"]
+  );
+  return changed === 1;
+}
+
 export async function cancelTask(id: string, poster: string): Promise<Task | null> {
   const task = await getTask(id);
   if (!task) return null;

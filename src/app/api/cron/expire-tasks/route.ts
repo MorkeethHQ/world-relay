@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { listTasks, markEscrowV2Refunded } from "@/lib/store";
+import { expireOpenTask, listTasks, markEscrowV2Refunded } from "@/lib/store";
 import { getRedis } from "@/lib/redis";
 import { broadcastEvent } from "@/lib/sse";
 import { notifyClaimReminder } from "@/lib/notifications";
@@ -57,8 +57,7 @@ export async function GET(req: NextRequest) {
         console.error(`[Cron] escrow-v2 refund sweep failed for task ${task.id}:`, err);
         return null;
       });
-      if (swept) {
-        await markEscrowV2Refunded(task.id, swept.txHash).catch(console.error);
+      if (swept && await markEscrowV2Refunded(task.id, swept.txHash)) {
         sweptV2.push(task.id);
         addNotification({
           userId: task.poster,
@@ -67,6 +66,7 @@ export async function GET(req: NextRequest) {
           body: `"${task.description.slice(0, 40)}..." was never settled. $${task.bountyUsdc} USDC returned to your wallet.`,
           taskId: task.id,
         }).catch(console.error);
+        continue;
       }
     }
 
@@ -95,10 +95,7 @@ export async function GET(req: NextRequest) {
 
     // 14-day auto-archive: open tasks with no claims, older than 14 days
     if (task.status === "open" && !task.claimant && taskAge > FOURTEEN_DAYS) {
-      task.status = "expired";
-      if (redis) {
-        await redis.set(`task:${task.id}`, JSON.stringify(task));
-      }
+      if (!await expireOpenTask(task, true)) continue;
       archived.push(task.id);
 
       // Refund escrow if funded on-chain
@@ -151,10 +148,7 @@ export async function GET(req: NextRequest) {
     // Standard deadline expiry
     if (deadline > now) continue;
 
-    task.status = "expired";
-    if (redis) {
-      await redis.set(`task:${task.id}`, JSON.stringify(task));
-    }
+    if (!await expireOpenTask(task, false)) continue;
     expired.push(task.id);
 
     if (task.onChainId !== null) {

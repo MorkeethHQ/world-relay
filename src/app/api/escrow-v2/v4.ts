@@ -310,7 +310,8 @@ export async function handleV4(
         return NextResponse.json({ error: "unauthorized" }, { status: 401 });
       }
       const result = await refundExpiredV4(task);
-      return NextResponse.json({ refunded: !!result, txHash: result?.txHash ?? null });
+      const saved = result && await markEscrowV2Refunded(task.id, result.txHash);
+      return NextResponse.json({ refunded: !!saved, txHash: saved ? result.txHash : null });
     }
 
     default:
@@ -327,6 +328,5 @@ export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | 
   if (!rec || rec.status !== FavourStatus.Funded) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
   const txHash = await serverRefundFavour(id, address);
-  await markEscrowV2Refunded(task.id, txHash).catch(console.error);
   return { txHash };
 }

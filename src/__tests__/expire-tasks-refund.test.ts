@@ -1,0 +1,46 @@
+import { NextRequest } from "next/server";
+import { expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  task: {} as Record<string, unknown>,
+  stored: {} as Record<string, unknown>,
+  markRefund: vi.fn(),
+  expire: vi.fn(),
+}));
+vi.mock("@/lib/store", () => ({
+  listTasks: async () => [{ ...state.task }],
+  markEscrowV2Refunded: state.markRefund,
+  expireOpenTask: state.expire,
+}));
+vi.mock("@/lib/redis", () => ({
+  getRedis: () => ({ set: async (_: string, row: string) => { state.stored = JSON.parse(row); } }),
+}));
+vi.mock("@/app/api/escrow-v2/v4", () => ({ refundExpiredV4: async () => ({ txHash: "confirmed-mock" }) }));
+vi.mock("@/lib/escrow", () => ({ refundEscrow: vi.fn() }));
+vi.mock("@/lib/sse", () => ({ broadcastEvent: vi.fn() }));
+vi.mock("@/lib/notifications", () => ({ notifyClaimReminder: vi.fn() }));
+vi.mock("@/lib/notifications-store", () => ({ addNotification: vi.fn(async () => {}) }));
+vi.mock("@/lib/xmtp", () => ({ postToThread: vi.fn() }));
+
+import { GET } from "@/app/api/cron/expire-tasks/route";
+
+it("keeps the confirmed refund when an old open task is also a candidate for archive", async () => {
+  vi.stubEnv("CRON_SECRET", "local-cron-fixture");
+  state.task = {
+    id: "fixture", status: "open", rewardType: "usdc-v2", escrowTxHash: "funded",
+    escrowV2Version: 4, createdAt: "2020-01-01T00:00:00Z", deadline: "2020-01-03T00:00:00Z",
+    claimant: null, description: "Local fixture", onChainId: null,
+  };
+  state.stored = { ...state.task };
+  state.markRefund.mockImplementation(async () => {
+    state.stored = { ...state.stored, escrowV2RefundTx: "confirmed-mock", status: "expired" };
+    return state.stored;
+  });
+  state.expire.mockResolvedValue(false);
+  const response = await GET(new NextRequest("http://localhost/api/cron/expire-tasks", {
+    headers: { authorization: "Bearer local-cron-fixture" },
+  }));
+  expect(response.status).toBe(200);
+  expect(state.stored).toMatchObject({ status: "expired", escrowV2RefundTx: "confirmed-mock" });
+  expect((await response.json()).escrowV2Swept).toEqual(["fixture"]);
+});
