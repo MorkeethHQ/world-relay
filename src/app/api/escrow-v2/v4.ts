@@ -318,7 +318,8 @@ export async function handleV4(
         return NextResponse.json({ error: "unauthorized" }, { status: 401 });
       }
       const result = await refundExpiredV4(task);
-      const saved = result && await markEscrowV2Refunded(task.id, result.txHash);
+      if (!result) return NextResponse.json({ refunded: false, txHash: null });
+      const saved = await markEscrowV2Refunded(task.id, result.txHash);
       return NextResponse.json({ refunded: !!saved, txHash: saved ? result.txHash : null });
     }
 
@@ -333,8 +334,12 @@ export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | 
   if (!id || task.escrowV2Version !== FAVOUR_POTS_VERSION || !isWallet(task.escrowV2Address)) return null;
   const address = task.escrowV2Address;
   const rec = await getFavourRecord(id, address);
+  if (rec?.status === FavourStatus.Refunded) {
+    const txHash = await findPotsEventTx(EVENT_FAVOUR_REFUNDED, id, address);
+    return txHash && await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
+  }
   if (!rec || rec.status !== FavourStatus.Funded) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
   const txHash = await serverRefundFavour(id, address);
-  return { txHash };
+  return await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
 }

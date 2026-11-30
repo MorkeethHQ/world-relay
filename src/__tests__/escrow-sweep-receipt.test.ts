@@ -4,6 +4,9 @@ const chain = vi.hoisted(() => ({
   readContract: vi.fn(),
   writeContract: vi.fn(),
   waitForTransactionReceipt: vi.fn(),
+  getTransactionReceipt: vi.fn(),
+  getBlockNumber: vi.fn(),
+  getLogs: vi.fn(),
 }));
 vi.mock("viem", async (original) => ({
   ...(await original<typeof import("viem")>()),
@@ -41,4 +44,14 @@ it("returns the original hash only after the matching refund event is confirmed"
   });
   expect(await refundExpiredEscrowV2(taskId, escrowV2Address())).toEqual({ txHash: hash });
   expect(chain.waitForTransactionReceipt).toHaveBeenCalledWith({ hash });
+});
+
+it("recovers a confirmed refund receipt when the preceding sweep missed it", async () => {
+  const event = { address: escrowV2Address(), topics: [ESCROW_V2_EVENT_REFUNDED, escrowV2TaskId(taskId)], transactionHash: hash };
+  chain.readContract.mockResolvedValueOnce({ status: 3, deadline: 1n });
+  chain.getBlockNumber.mockResolvedValueOnce(10_000n);
+  chain.getLogs.mockResolvedValueOnce([event]);
+  chain.getTransactionReceipt.mockResolvedValueOnce({ status: "success", logs: [event] });
+  expect(await refundExpiredEscrowV2(taskId, escrowV2Address())).toEqual({ txHash: hash });
+  expect(chain.writeContract).not.toHaveBeenCalled();
 });

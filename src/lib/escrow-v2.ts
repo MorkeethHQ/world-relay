@@ -503,21 +503,25 @@ export async function refundExpiredEscrowV2(
   contractAddress?: `0x${string}`
 ): Promise<{ txHash: string } | null> {
   if (!contractAddress && !escrowV2Enabled()) return null;
+  const address = contractAddress ?? escrowV2Address();
+  const rec = await getEscrowV2Record(appTaskId, address);
+  if (rec?.status === EscrowV2Status.Refunded) {
+    const txHash = await findEscrowV2EventTx(appTaskId, ESCROW_V2_EVENT_REFUNDED, address);
+    return txHash && await verifyEscrowV2Receipt(txHash, ESCROW_V2_EVENT_REFUNDED, appTaskId, address) ? { txHash } : null;
+  }
+  if (!rec || rec.status !== EscrowV2Status.Funded) return null;
+  if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
+
   const key = process.env.XMTP_WALLET_KEY;
   if (!key) return null;
   const formatted = (key.startsWith("0x") ? key : `0x${key}`) as `0x${string}`;
   const account = privateKeyToAccount(formatted);
-
-  const rec = await getEscrowV2Record(appTaskId, contractAddress);
-  if (!rec || rec.status !== EscrowV2Status.Funded) return null;
-  if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
 
   const client = createWalletClient({
     account,
     chain: worldchain,
     transport: http(RPC_URL),
   });
-  const address = contractAddress ?? escrowV2Address();
   const id = escrowV2TaskId(appTaskId);
   const txHash = await client.writeContract({
     address,
