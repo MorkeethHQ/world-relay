@@ -1899,7 +1899,7 @@ export default function TaskDetailPage() {
           <AgentCard agent={task.agent} personality={agentPersonality} />
         )}
 
-        <h1 className="text-[26px] font-bold tracking-[-0.04em] leading-[1.1] text-gray-900 break-words">{task.description}</h1>
+        <h1 className="favour-task-heading text-gray-900">{task.description}</h1>
 
         {task.rewardType === "usdc-v2" && !["cancelled", "failed"].includes(task.status) && (
           <EscrowV2Panel task={task} onAction={fetchData} />
