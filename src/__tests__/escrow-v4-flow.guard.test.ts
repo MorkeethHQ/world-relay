@@ -48,6 +48,12 @@ vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   return { ...actual, getEscrowV2Record: vi.fn(async () => chain.v2Record ?? { status: 0 }), findEscrowV2EventTx: vi.fn(async () => null) };
 });
 
+vi.mock("@/lib/escrow-refund-attempt", () => ({
+  readRefundAttempt: async () => null,
+  reserveRefundAttempt: async () => true,
+  saveRefundHash: async () => {},
+}));
+
 vi.mock("@/lib/favour-pots", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/favour-pots")>();
   return {
@@ -91,8 +97,8 @@ vi.mock("@/lib/store", () => ({
     Object.assign(t, { status: "completed", settlementTx: tx });
     return t;
   },
-  markEscrowV2Refunded: async (id: string, tx: string) => {
-    const t = tasks.get(id);
+  markEscrowV2Refunded: async (expected: StoredTask, tx: string) => {
+    const t = tasks.get(expected.id);
     if (!t || !t.escrowV2Address) return null;
     Object.assign(t, { escrowV2RefundTx: tx, status: "expired" });
     return t;
@@ -406,7 +412,7 @@ describe("Existing funded escrows during a deployment", () => {
     const task = tasks.get("fav-1")! as unknown as import("@/lib/types").Task;
     vi.mocked(pots.verifyPotsReceipt).mockResolvedValueOnce(true);
     expect(await refundExpiredV4(task)).not.toBeNull();
-    expect(pots.serverRefundFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), storedContract);
+    expect(pots.serverRefundFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), storedContract, expect.any(Function));
   });
 });
 

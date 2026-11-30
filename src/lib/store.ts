@@ -570,17 +570,27 @@ export async function markEscrowV2Settled(
 }
 
 export async function markEscrowV2Refunded(
-  id: string,
+  task: Task,
   refundTxHash: string
-): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task || task.rewardType !== "usdc-v2" || !task.escrowV2Address) return null;
-  task.escrowV2RefundTx = refundTxHash;
-  task.pendingRelease = false;
-  // Money went home; the favour did not happen. Terminal, never "completed".
-  if (task.status !== "completed") task.status = "expired";
-  await persistTask(task);
-  return task;
+): Promise<boolean> {
+  const redis = getRedis();
+  if (!redis || !task.escrowV2Address || task.escrowV2Version == null || !task.escrowTxHash) return false;
+  const changed = await redis.eval(
+    `local raw = redis.call('GET', KEYS[1])
+     if not raw then return 0 end
+     local row = cjson.decode(raw)
+     local function present(v) return v and v ~= cjson.null end
+     if row.rewardType ~= 'usdc-v2' or present(row.settlementTx) or present(row.escrowV2RefundTx) then return 0 end
+     if row.escrowV2Address ~= ARGV[1] or tostring(row.escrowV2Version) ~= ARGV[2] or row.escrowTxHash ~= ARGV[3] then return 0 end
+     row.escrowV2RefundTx = ARGV[4]
+     row.pendingRelease = false
+     if row.status ~= 'completed' then row.status = 'expired' end
+     redis.call('SET', KEYS[1], cjson.encode(row))
+     return 1`,
+    [`${TASK_PREFIX}${task.id}`],
+    [task.escrowV2Address, String(task.escrowV2Version), task.escrowTxHash, refundTxHash]
+  );
+  return changed === 1;
 }
 
 // Links an existing task to a campaign (admin backfill for tasks created before

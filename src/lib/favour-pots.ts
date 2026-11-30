@@ -168,7 +168,7 @@ function walletClient() {
   return createWalletClient({ account, chain: worldchain, transport: http(favourRpcUrl()) });
 }
 
-async function writeAndWait(functionName: string, args: readonly unknown[], address = favourPotsAddress()): Promise<`0x${string}`> {
+async function writeAndWait(functionName: string, args: readonly unknown[], address = favourPotsAddress(), onSubmitted?: (hash: `0x${string}`) => Promise<void>): Promise<`0x${string}`> {
   const wc = walletClient();
   const hash = await wc.writeContract({
     address,
@@ -178,7 +178,9 @@ async function writeAndWait(functionName: string, args: readonly unknown[], addr
     functionName: functionName as never,
     args: args as never,
   } as never);
+  if (onSubmitted) await onSubmitted(hash);
   const receipt = await publicClient().waitForTransactionReceipt({ hash });
+  if (receipt.transactionHash !== hash) throw new Error(`${functionName} transaction was replaced`);
   if (receipt.status !== "success") throw new Error(`${functionName} reverted`);
   return hash;
 }
@@ -422,8 +424,8 @@ export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${str
 }
 
 /** After the deadline anyone may refund; the money always goes to the funder. */
-export async function serverRefundFavour(id: `0x${string}`, address: `0x${string}`): Promise<string> {
-  return writeAndWait("refundFavour", [id], address);
+export async function serverRefundFavour(id: `0x${string}`, address: `0x${string}`, onSubmitted?: (hash: `0x${string}`) => Promise<void>): Promise<string> {
+  return writeAndWait("refundFavour", [id], address, onSubmitted);
 }
 
 /** Sends accrued fees to the fee address stored on the contract. Best effort; returns null if none. */

@@ -63,7 +63,7 @@ export async function GET(req: NextRequest) {
         console.error(`[Cron] escrow-v2 refund sweep failed for task ${task.id}:`, err);
         return null;
       });
-      if (swept && await markEscrowV2Refunded(task.id, swept.txHash)) {
+      if (swept && await markEscrowV2Refunded(task, swept.txHash)) {
         sweptV2.push(task.id);
         addNotification({
           userId: task.poster,

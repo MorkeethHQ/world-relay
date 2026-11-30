@@ -121,8 +121,8 @@ vi.mock("@/lib/store", () => ({
     t.settlementTx = tx;
     return t;
   },
-  markEscrowV2Refunded: async (id: string, tx: string) => {
-    const t = tasks.get(id);
+  markEscrowV2Refunded: async (expected: StoredTask, tx: string) => {
+    const t = tasks.get(expected.id);
     if (!t || t.rewardType !== "usdc-v2" || !t.escrowV2Address) return null;
     t.escrowV2RefundTx = tx;
     if (t.status !== "completed") t.status = "expired";

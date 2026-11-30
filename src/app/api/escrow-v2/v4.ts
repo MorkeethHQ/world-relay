@@ -1,3 +1,4 @@
+import { readRefundAttempt, reserveRefundAttempt, saveRefundHash } from "@/lib/escrow-refund-attempt";
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import {
@@ -313,7 +314,8 @@ export async function handleV4(
       if (!confirmed) {
         return NextResponse.json({ refunded: false, error: "Could not corroborate the refund transaction yet, try again shortly" }, { status: 409 });
       }
-      const updated = await markEscrowV2Refunded(task.id, confirmed);
+      const updated = await markEscrowV2Refunded(task, confirmed);
+      if (!updated) return NextResponse.json({ refunded: false });
       trackEvent("favour_pots_refunded", { taskId: task.id, bounty: task.bountyUsdc }).catch(() => {});
       addNotification({
         userId: task.poster,
@@ -332,7 +334,7 @@ export async function handleV4(
       }
       const result = await refundExpiredV4(task);
       if (!result) return NextResponse.json({ refunded: false, txHash: null });
-      const saved = await markEscrowV2Refunded(task.id, result.txHash);
+      const saved = await markEscrowV2Refunded(task, result.txHash);
       return NextResponse.json({ refunded: !!saved, txHash: saved ? result.txHash : null });
     }
 
@@ -346,13 +348,18 @@ export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | 
   const id = idFor(task);
   if (!id || task.escrowV2Version !== FAVOUR_POTS_VERSION || !isWallet(task.escrowV2Address)) return null;
   const address = task.escrowV2Address;
+  const attempt = await readRefundAttempt(address, id);
+  if (attempt && attempt !== "pending" && await verifyPotsReceipt(attempt, EVENT_FAVOUR_REFUNDED, id, address)) {
+    return { txHash: attempt };
+  }
   const rec = await getFavourRecord(id, address);
   if (rec?.status === FavourStatus.Refunded) {
     const txHash = await findPotsEventTx(EVENT_FAVOUR_REFUNDED, id, address);
     return txHash && await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
   }
-  if (!rec || rec.status !== FavourStatus.Funded) return null;
+  if (attempt || !rec || rec.status !== FavourStatus.Funded) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
-  const txHash = await serverRefundFavour(id, address);
+  if (!await reserveRefundAttempt(address, id)) return null;
+  const txHash = await serverRefundFavour(id, address, (hash) => saveRefundHash(address, id, hash));
   return await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
 }

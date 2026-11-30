@@ -462,7 +462,8 @@ export async function POST(req: NextRequest) {
       if (!confirmedTx) {
         return NextResponse.json({ refunded: false, error: "Could not corroborate the refund transaction yet — try again shortly" }, { status: 409 });
       }
-      const updated = await markEscrowV2Refunded(taskId, confirmedTx);
+      const updated = await markEscrowV2Refunded(task, confirmedTx);
+      if (!updated) return NextResponse.json({ refunded: false });
       trackEvent("escrow_v2_refunded", { taskId, bounty: task.bountyUsdc }).catch(() => {});
       addNotification({
         userId: task.poster,
@@ -486,10 +487,9 @@ export async function POST(req: NextRequest) {
       }
       if (!task || task.rewardType !== "usdc-v2" || !task.escrowTxHash || !hasEscrowBinding(task)) return bindingNeedsReview();
       const result = await refundExpiredEscrowV2(taskId, pinnedAddress(task));
-      if (result && task) {
-        await markEscrowV2Refunded(taskId, result.txHash).catch(console.error);
-      }
-      return NextResponse.json({ refunded: !!result, txHash: result?.txHash ?? null });
+      if (!result) return NextResponse.json({ refunded: false, txHash: null });
+      const saved = await markEscrowV2Refunded(task, result.txHash);
+      return NextResponse.json({ refunded: saved, txHash: saved ? result.txHash : null });
     }
 
     default:
