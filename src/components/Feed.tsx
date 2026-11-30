@@ -2,6 +2,11 @@
 
 import { Fragment, useState, useEffect, useCallback, useRef, useMemo } from "react";
 import dynamic from "next/dynamic";
+import { FavourSetupStart } from "@/components/FavourSetupStart";
+import { EMPTY_FAVOUR_SETUP, favourSetupTarget, setupDraftForOwner, type FavourSetupDraft, type FavourSetupKind } from "@/lib/favour-setup";
+import { ProofMediaPicker } from "@/components/ProofMediaPicker";
+import type { ProofMedia } from "@/lib/proof-media";
+import { proofMediaScope, proofMediaForScope, makeProofPrecheckIdentity, currentProofPrecheck, startProofPrecheck, type ProofPrecheckState } from "@/lib/proof-precheck";
 import { MiniKit } from "@worldcoin/minikit-js";
 import type { Task, AgentInfo } from "@/lib/types";
 import {
@@ -433,7 +438,7 @@ const RELAY_BOT_ADDRESS = "0x1101158041fd96f21cbcbb0e752a9a2303e6d70e";
 
 export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId: string | null; verificationLevel?: string | null; onLogout?: () => void; onReauth?: () => void }) {
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [view, setView] = useState<"board" | "post" | "proof" | "detail" | "campaign" | "jury" | "launch" | "drafts" | "company" | "companies" | "welcome" | "demo" | "project-reviews">("board");
+  const [view, setView] = useState<"setup" | "board" | "post" | "proof" | "detail" | "campaign" | "jury" | "launch" | "drafts" | "company" | "companies" | "welcome" | "demo" | "project-reviews">("board");
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('companyPlan') === 'repeat') setView('launch');
   }, []);
@@ -515,6 +520,19 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
   const [showFirstRunCoach, setShowFirstRunCoach] = useState(false);
   const [postQuickTemplate, setPostQuickTemplate] = useState<number | null>(null);
   const [postPaid, setPostPaid] = useState(false);
+  const [setupState, setSetupState] = useState<{ owner: string | null; draft: FavourSetupDraft }>(() => ({ owner: userId, draft: { ...EMPTY_FAVOUR_SETUP } }));
+  const setupDraft = setupDraftForOwner(setupState, userId);
+  const [setupLaunch, setSetupLaunch] = useState<{ owner: string | null; kind: FavourSetupKind; ask: string } | null>(null);
+  const activeSetup = setupLaunch?.owner === userId ? setupLaunch : null;
+  const updateSetupAsk = useCallback((ask: string) => setSetupState(previous => {
+    const draft = setupDraftForOwner(previous, userId);
+    return previous.owner === userId && draft.ask === ask ? previous : { owner: userId, draft: { ...draft, ask } };
+  }), [userId]);
+  const openSetup = (kind: FavourSetupKind) => {
+    setSetupState(previous => ({ owner: userId, draft: { ...setupDraftForOwner(previous, userId), kind } }));
+    setSetupLaunch(null); setView("setup");
+  };
+  useEffect(() => { if (view === "board") setSetupLaunch(null); }, [view]);
   const prevCompletedCount = useRef(0);
   const touchStartY = useRef(0);
   const isPulling = useRef(false);
@@ -1196,11 +1214,29 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
     );
   }
 
+  if (view === "setup") {
+    return <FavourSetupStart draft={setupDraft}
+      onChange={draft => setSetupState({ owner: userId, draft })}
+      onCancel={() => { window.history.replaceState(null, "", "/"); setView("board"); }}
+      onContinue={() => {
+        const target = favourSetupTarget(setupDraft);
+        if (!target) return;
+        setSetupLaunch({ owner: userId, kind: setupDraft.kind, ask: target.ask });
+        if (target.view === "post") { setPostPaid(false); setPostCampaignId(null); setPostQuickTemplate(null); }
+        // Setup owns the current page; do not leave an extra plan entry behind on Back.
+        if (target.view === "project-reviews") window.history.replaceState(null, "", "/?campaign=project-reviews");
+        setView(target.view);
+      }} />;
+  }
+
   if (view === "launch") {
     return (
       <CampaignDraftForm
+        key={`${userId ?? "guest"}:${activeSetup?.kind ?? "legacy"}`}
+        initialBrief={activeSetup?.kind === "campaign" ? activeSetup.ask : undefined}
+        onBriefChange={activeSetup?.kind === "campaign" ? updateSetupAsk : undefined}
         onReauth={onReauth}
-        onCancel={() => setView("board")}
+        onCancel={() => setView(activeSetup?.kind === "campaign" ? "setup" : "board")}
         onSaved={(d) => { setJustSavedDraft(d.id); setDrafts((prev) => [d, ...prev.filter((x) => x.id !== d.id)]); setDraftsKey((n) => n + 1); setView("drafts"); }}
       />
     );
@@ -1242,7 +1278,11 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
   if (view === "project-reviews") {
     // The proof step pushes the same address as a new entry: browser back from it
     // returns to this project with the finding still filled in, not the previous one.
-    return <ProjectReviewCampaign tasks={tasks} completedIds={completedIds} userId={userId} onReauth={onReauth}
+    return <ProjectReviewCampaign key={`${userId ?? "guest"}:${activeSetup?.kind ?? "legacy"}`} tasks={tasks} completedIds={completedIds} userId={userId} onReauth={onReauth}
+      initialPlanAsk={activeSetup?.kind === "project-review" ? activeSetup.ask : undefined}
+      onPlanAskChange={activeSetup?.kind === "project-review" ? updateSetupAsk : undefined}
+      onSetup={() => openSetup("project-review")}
+      onSetupBack={activeSetup?.kind === "project-review" ? () => { window.history.replaceState(null, "", "/"); setView("setup"); } : undefined}
       onBack={() => { window.history.pushState(null,"","/"); setView("board"); }}
       onStart={(task,note) => { if (!userId) { onReauth?.(); return; } window.history.pushState({ ...PROJECT_PROOF_ENTRY },"",window.location.pathname+window.location.search); setProjectProofNote(note); setSelectedTask(task); setProofFrom("project-reviews"); setView("proof"); }} />;
   }
@@ -1274,11 +1314,11 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
   }
 
   if (view === "post") {
-    const leave = (refresh: boolean) => { setPostCampaignId(null); setPostQuickTemplate(null); setPostPaid(false); setView("board"); if (refresh) fetchTasks(); };
+    const leave = (refresh: boolean) => { setPostCampaignId(null); setPostQuickTemplate(null); setPostPaid(false); setView(activeSetup?.kind === "favour" && !refresh ? "setup" : "board"); if (refresh) fetchTasks(); };
     // Campaign posts and the paid wizard keep the full flow. Everything else is
     // the one-screen points favour.
     if (!postCampaignId && !postPaid) {
-      return <QuickPost userId={userId} onReauth={onReauth} onDone={() => leave(true)} onCancel={() => leave(false)} onPaid={() => { setPostQuickTemplate(null); setPostPaid(true); }} />;
+      return <QuickPost key={`${userId ?? "guest"}:${activeSetup?.kind ?? "legacy"}`} initialAsk={activeSetup?.kind === "favour" ? activeSetup.ask : undefined} onAskChange={activeSetup?.kind === "favour" ? updateSetupAsk : undefined} userId={userId} onReauth={onReauth} onDone={() => leave(true)} onCancel={() => leave(false)} onPaid={() => { setPostQuickTemplate(null); setPostPaid(true); }} />;
     }
     return <PostTask userId={userId} onReauth={onReauth} paid={postPaid} campaignId={postCampaignId ?? undefined} quickStartTemplate={postQuickTemplate ?? undefined} onDone={() => leave(true)} onCancel={() => leave(false)} />;
   }
@@ -1321,7 +1361,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
           {!userId && <button type="button" onClick={onReauth} className="min-h-[44px] text-[13px] font-semibold">Sign in</button>}
           {userId && (
             <button
-              onClick={() => { hapticTap(); setPostCampaignId(null); setView("post"); }}
+              onClick={() => { hapticTap(); openSetup("favour"); }}
               className="bg-gray-900 text-white text-[13px] font-semibold px-4 py-2 rounded-full active:scale-95 transition-transform min-h-[36px]"
             >
               Request a favour
@@ -1356,7 +1396,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
           onOpenWelcomeStep={(id) => { if (!welcome) return; hapticTap(); window.history.replaceState(null, "", `/?campaign=welcome&step=${encodeURIComponent(id)}`); setWelcomeError(null); setView("welcome"); }}
           onOpenWelcome={() => { if (!welcome) return; hapticTap(); window.history.replaceState(null, "", "/?campaign=welcome"); setWelcomeError(null); setView("welcome"); }}
           onOpenCompany={(id) => { hapticTap(); window.history.replaceState(null, "", `/?campaign=${encodeURIComponent(id)}`); setCompanyCampaignId(id); setView("company"); }}
-          onForCompanies={() => { hapticTap(); setView("companies"); }}
+          onForCompanies={() => { hapticTap(); openSetup("campaign"); }}
           onOpenDemo={() => { hapticTap(); trackFunnelEvent("demo_brand_tapped"); window.history.replaceState(null, "", "/?campaign=token-plan"); setView("demo"); }}
         />
       )}
@@ -2160,19 +2200,24 @@ function pointsLabel(value: string): string {
 }
 
 function QuickPost({
+  initialAsk,
+  onAskChange,
   userId,
   onDone,
   onCancel,
   onPaid,
   onReauth,
 }: {
+  initialAsk?: string;
+  onAskChange?: (ask: string) => void;
   userId: string | null;
   onDone: () => void;
   onCancel: () => void;
   onPaid: () => void;
   onReauth?: () => void | Promise<void>;
 }) {
-  const [ask, setAsk] = useState("");
+  const [ask, setAsk] = useState(initialAsk ?? "");
+  useEffect(() => { onAskChange?.(ask); }, [ask, onAskChange]);
   const [photo, setPhoto] = useState(false);
   const [points, setPoints] = useState("5");
   const [atPlace, setAtPlace] = useState(false);
@@ -3051,13 +3096,23 @@ function SubmitProof({
   const pieceKind: PieceKind | null = pieceCampaign
     ? (PIECE_KINDS.find((k) => pieceCampaign.pieceTaskIds?.[k] === task.id) ?? null)
     : null;
-  const [images, setImages] = useState<{ base64: string; preview: string; isVideo: boolean }[]>([]);
+  const mediaScope = proofMediaScope(task.id, userId, task.companyCampaignId);
+  const [mediaSelection, setMediaSelection] = useState<{ scope: string; images: ProofMedia[] }>(() => ({ scope: mediaScope, images: [] }));
+  const images = proofMediaForScope(mediaSelection, mediaScope);
+  const setImages = useCallback((next: ProofMedia[]) => setMediaSelection({ scope: mediaScope, images: next }), [mediaScope]);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  useEffect(() => { setMediaSelection({ scope: mediaScope, images: [] }); setMediaBusy(false); }, [mediaScope]);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<{ verdict: string; reasoning: string; locationVerified?: boolean; distanceKm?: number; escrowReleaseTxHash?: string | null; nextAction?: string | null; pointsAwarded?: number | null; streakBonus?: number; tip?: string | null; proofSaved?: ProofSaved } | null>(null);
   const [proofCoords, setProofCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [preCheck, setPreCheck] = useState<{ assessment: string; likely: "pass" | "marginal" | "retake" } | null>(null);
-  const [preChecking, setPreChecking] = useState(false);
-  const hasAutoChecked = useRef(false);
+  const [precheckState, setPrecheckState] = useState<ProofPrecheckState | null>(null);
+  const firstProofImage = images[0]?.base64 ?? null;
+  const precheckIdentity = useMemo(() => makeProofPrecheckIdentity(
+    mediaScope, task.description, firstProofImage, proofConsent, !!result || submitting || mediaBusy,
+  ), [mediaScope, task.description, firstProofImage, proofConsent, result, submitting, mediaBusy]);
+  const visiblePrecheck = currentProofPrecheck(precheckState, precheckIdentity);
+  const preCheck = visiblePrecheck?.assessment ?? null;
+  const preChecking = visiblePrecheck?.loading ?? false;
 
   useEffect(() => {
     if (!navigator.geolocation) return;
@@ -3069,97 +3124,12 @@ function SubmitProof({
   }, []);
 
   useEffect(() => {
-    if (proofConsent && images.length > 0 && !hasAutoChecked.current && !result && !submitting) {
-      hasAutoChecked.current = true;
-      setPreChecking(true);
-      setPreCheck(null);
-      fetch("/api/proof-precheck", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          proofConsent,
-          imageBase64: images[0].base64,
-          taskDescription: task.description,
-        }),
-      })
-        .then(res => res.ok ? res.json() : Promise.reject())
-        .then(data => setPreCheck({ assessment: data.assessment, likely: data.likely }))
-        .catch(() => {})
-        .finally(() => setPreChecking(false));
-    }
-    if (images.length === 0) {
-      hasAutoChecked.current = false;
-      setPreCheck(null);
-    }
-  }, [images, result, submitting, task.description, proofConsent]);
-
-  const extractVideoFrame = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const video = document.createElement("video");
-      video.preload = "metadata";
-      video.muted = true;
-      video.playsInline = true;
-      const url = URL.createObjectURL(file);
-      video.src = url;
-      video.onloadeddata = () => {
-        video.currentTime = 0.5;
-      };
-      video.onseeked = () => {
-        const canvas = document.createElement("canvas");
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) { reject(new Error("Canvas context unavailable")); return; }
-        ctx.drawImage(video, 0, 0);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
-        URL.revokeObjectURL(url);
-        resolve(dataUrl);
-      };
-      video.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Video load failed")); };
-    });
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    // Reset input so same file can be re-selected
-    e.target.value = "";
-
-    if (file.type.startsWith("video/")) {
-      try {
-        const dataUrl = await extractVideoFrame(file);
-        setImages((prev) => [...prev, { base64: dataUrl.split(",")[1], preview: dataUrl, isVideo: true }]);
-      } catch {
-        console.error("Failed to extract video frame");
-      }
-    } else {
-      const img = new Image();
-      img.onload = () => {
-        const MAX_DIM = 1200;
-        let w = img.width, h = img.height;
-        if (w > MAX_DIM || h > MAX_DIM) {
-          const scale = MAX_DIM / Math.max(w, h);
-          w = Math.round(w * scale);
-          h = Math.round(h * scale);
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (ctx) ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
-        setImages((prev) => [...prev, { base64: dataUrl.split(",")[1], preview: dataUrl, isVideo: false }]);
-      };
-      img.src = URL.createObjectURL(file);
-    }
-  };
-
-  const removeImage = (index: number) => {
-    setImages((prev) => prev.filter((_, i) => i !== index));
-  };
+    if (!precheckIdentity) { setPrecheckState(null); return; }
+    return startProofPrecheck(precheckIdentity, setPrecheckState);
+  }, [precheckIdentity]);
 
   const handleSubmit = async () => {
-    if (!proofConsent || images.length === 0 && !proofNote.trim()) return;
+    if (mediaBusy || !proofConsent || images.length === 0 && !proofNote.trim()) return;
     hapticMedium();
     setSubmitting(true);
 
@@ -3333,26 +3303,8 @@ function SubmitProof({
                 )}
                 {needsPhoto ? (
                   <div>
-                    {images.length > 0 && (
-                      <div className="flex gap-2 mb-3 overflow-x-auto pb-1">
-                        {images.map((img, i) => (
-                          <div key={i} className="relative shrink-0 w-24 h-24 rounded-xl overflow-hidden border border-gray-200">
-                            <img src={img.preview} alt={`Photo ${i + 1}`} className="w-full h-full object-cover" loading="lazy" />
-                            <button onClick={() => removeImage(i)} aria-label="Remove photo" className="absolute top-1 right-1 w-7 h-7 bg-black/70 rounded-full flex items-center justify-center text-white text-xs font-bold">x</button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {images.length < MAX_PHOTOS && (
-                      <label className="flex items-center justify-center gap-2 border border-dashed border-gray-300 rounded-2xl min-h-[96px] cursor-pointer bg-white active:scale-[0.99] transition-transform">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="text-gray-500">
-                          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                          <circle cx="12" cy="13" r="4" />
-                        </svg>
-                        <span className="text-[15px] font-medium text-gray-700">{images.length === 0 ? "Take a photo" : "Add another"}</span>
-                        <input type="file" accept="image/*,video/*" capture="environment" onChange={handleFileChange} className="hidden" />
-                      </label>
-                    )}
+                    <ProofMediaPicker key={mediaScope} images={images} onChange={setImages} onBusyChange={setMediaBusy} maxPhotos={MAX_PHOTOS} />
+
                     <input
                       type="text"
                       placeholder="Add a line about it (optional)"
@@ -3371,21 +3323,7 @@ function SubmitProof({
                       className="w-full rounded-2xl focus:outline-none placeholder:text-gray-400"
                       style={{ fontSize: 16, padding: "12px 16px", border: "1px solid var(--favour-border)", background: "var(--favour-field)", resize: "none" }}
                     />
-                    {images.length > 0 ? (
-                      <div className="flex gap-2 mt-2 overflow-x-auto pb-1">
-                        {images.map((img, i) => (
-                          <div key={i} className="relative shrink-0 w-16 h-16 rounded-xl overflow-hidden border border-gray-200">
-                            <img src={img.preview} alt={`Photo ${i + 1}`} className="w-full h-full object-cover" loading="lazy" />
-                            <button onClick={() => removeImage(i)} aria-label="Remove photo" className="absolute top-0.5 right-0.5 w-6 h-6 bg-black/70 rounded-full flex items-center justify-center text-white text-[10px] font-bold">x</button>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <label className="inline-flex items-center gap-1.5 mt-2 min-h-[44px] text-[13px] text-gray-500 cursor-pointer">
-                        <span className="text-gray-400">+</span> Add a photo (optional)
-                        <input type="file" accept="image/*,video/*" capture="environment" onChange={handleFileChange} className="hidden" />
-                      </label>
-                    )}
+                    <ProofMediaPicker key={mediaScope} images={images} onChange={setImages} onBusyChange={setMediaBusy} maxPhotos={MAX_PHOTOS} />
                   </div>
                 )}
               </>
@@ -3421,9 +3359,9 @@ function SubmitProof({
                 </div>
               </div>
 
-              {/* Steps checklist */}
-              <div className="bg-gray-50 rounded-xl p-3.5">
-                <p className="text-xs font-semibold text-gray-700 mb-2">{instructions.short}</p>
+              {/* Optional instructions retain their real content without another form card. */}
+              <details className="proof-instructions">
+                <summary>{instructions.short}</summary>
                 <ol className="space-y-1.5">
                   {instructions.steps.map((step, i) => (
                     <li key={i} className="flex items-start gap-2 text-xs text-gray-500">
@@ -3432,8 +3370,8 @@ function SubmitProof({
                     </li>
                   ))}
                 </ol>
-                <p className="text-[10px] text-gray-400 mt-2 italic">{instructions.tip}</p>
-              </div>
+                <p className="text-[13px] mt-3">{instructions.tip}</p>
+              </details>
 
               {/* LOW-FRICTION: text first, photo optional */}
               {!needsPhoto && (
@@ -3454,38 +3392,7 @@ function SubmitProof({
                     <label className="text-xs text-gray-400 uppercase tracking-wider block mb-2">
                       {task.category === "social" ? "Screenshot (recommended)" : "Photo (optional)"}
                     </label>
-                    {images.length > 0 ? (
-                      <div className="flex gap-2 mb-2 overflow-x-auto pb-1">
-                        {images.map((img, i) => (
-                          <div key={i} className="relative shrink-0 w-20 h-20 rounded-xl overflow-hidden border border-gray-200">
-                            <img src={img.preview} alt={`Proof ${i + 1}`} className="w-full h-full object-cover" loading="lazy" />
-                            <button
-                              onClick={() => removeImage(i)}
-                              className="absolute -top-1 -right-1 w-6 h-6 bg-black/70 backdrop-blur-sm rounded-full flex items-center justify-center text-white text-[10px] font-bold"
-                            >
-                              x
-                            </button>
-                          </div>
-                        ))}
-                        {images.length < MAX_PHOTOS && (
-                          <label className="shrink-0 w-20 h-20 rounded-xl border border-dashed border-gray-200 flex items-center justify-center cursor-pointer bg-gray-50">
-                            <span className="text-gray-400 text-lg">+</span>
-                            <input type="file" accept="image/*,video/*" capture="environment" onChange={handleFileChange} className="hidden" />
-                          </label>
-                        )}
-                      </div>
-                    ) : (
-                      <label className="flex items-center gap-3 border border-dashed border-gray-200 rounded-xl p-4 cursor-pointer hover:border-gray-400 transition-all bg-gray-50 active:scale-[0.99]">
-                        <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center">
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9BA3AE" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                            <circle cx="12" cy="13" r="4" />
-                          </svg>
-                        </div>
-                        <span className="text-sm text-gray-400">Add a screenshot</span>
-                        <input type="file" accept="image/*,video/*" capture="environment" onChange={handleFileChange} className="hidden" />
-                      </label>
-                    )}
+                    <ProofMediaPicker key={mediaScope} images={images} onChange={setImages} onBusyChange={setMediaBusy} maxPhotos={MAX_PHOTOS} />
                   </div>
                 </>
               )}
@@ -3497,42 +3404,8 @@ function SubmitProof({
                     <label className="text-xs text-gray-400 uppercase tracking-wider block mb-2">
                       Photo proof ({images.length}/{MAX_PHOTOS}) — required
                     </label>
-                    {images.length > 0 && (
-                      <div className="flex gap-2 mb-3 overflow-x-auto pb-1">
-                        {images.map((img, i) => (
-                          <div key={i} className="relative shrink-0 w-24 h-24 rounded-xl overflow-hidden border border-gray-200">
-                            <img src={img.preview} alt={`Proof ${i + 1}`} className="w-full h-full object-cover" loading="lazy" />
-                            {img.isVideo && (
-                              <div className="absolute bottom-1 left-1 bg-black/70 rounded px-1 py-0.5">
-                                <svg width="10" height="10" viewBox="0 0 24 24" fill="white" stroke="none">
-                                  <polygon points="5 3 19 12 5 21 5 3" />
-                                </svg>
-                              </div>
-                            )}
-                            <button
-                              onClick={() => removeImage(i)}
-                              className="absolute -top-1 -right-1 w-7 h-7 bg-black/70 backdrop-blur-sm rounded-full flex items-center justify-center text-white text-xs font-bold hover:bg-red-500/80 transition-colors"
-                            >
-                              x
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {images.length < MAX_PHOTOS && (
-                      <label className="flex flex-col items-center justify-center border border-dashed border-gray-200 rounded-2xl p-8 cursor-pointer hover:border-gray-400 transition-all bg-gray-50 active:scale-[0.99]">
-                        <div className="w-10 h-10 rounded-full bg-gray-100 flex items-center justify-center mb-2">
-                          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9BA3AE" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                            <circle cx="12" cy="13" r="4" />
-                          </svg>
-                        </div>
-                        <span className="text-sm text-gray-400">
-                          {images.length === 0 ? "Take photo or choose from library" : "Add another"}
-                        </span>
-                        <input type="file" accept="image/*,video/*" capture="environment" onChange={handleFileChange} className="hidden" />
-                      </label>
-                    )}
+                    <ProofMediaPicker key={mediaScope} images={images} onChange={setImages} onBusyChange={setMediaBusy} maxPhotos={MAX_PHOTOS} />
+
                   </div>
 
                   <input
@@ -3819,7 +3692,7 @@ function SubmitProof({
                     </a>
                   )}
                   <button
-                    onClick={() => { setResult(null); setPreCheck(null); hasAutoChecked.current = false; }}
+                    onClick={() => { setResult(null); setPrecheckState(null); }}
                     className="w-full min-h-[48px] rounded-2xl border border-gray-300 bg-white text-[15px] text-gray-900 font-semibold active:scale-[0.98] transition-all"
                   >
                     {path.humanReview ? "Send a different proof instead" : "Send a new proof"}
@@ -3860,7 +3733,7 @@ function SubmitProof({
             )}
             {result.verdict === "error" && result.nextAction !== "jury" && (
               <button
-                onClick={() => { setResult(null); hasAutoChecked.current = false; }}
+                onClick={() => { setResult(null); setPrecheckState(null); }}
                 className="mt-3 w-full py-2.5 rounded-xl border border-gray-200 bg-white text-sm text-gray-700 font-medium active:scale-[0.98] transition-all"
               >
                 Try Again
@@ -3883,7 +3756,7 @@ function SubmitProof({
                   </>
                 )}
                 <button
-                  onClick={() => { setResult(null); setPreCheck(null); hasAutoChecked.current = false; }}
+                  onClick={() => { setResult(null); setPrecheckState(null); }}
                   className="mt-1 w-full min-h-[48px] rounded-2xl border border-gray-900 bg-gray-900 text-[15px] text-white font-semibold active:scale-[0.98] transition-all"
                 >
                   Try again
@@ -3914,7 +3787,7 @@ function SubmitProof({
           {(() => {
             const needsPhoto = tierRequiresPhoto(task.category);
             const hasContent = images.length > 0 || proofNote.trim().length > 0;
-            const disabled = !proofConsent || (needsPhoto ? images.length === 0 : !hasContent);
+            const disabled = mediaBusy || !proofConsent || (needsPhoto ? images.length === 0 : !hasContent);
             const label = quick
               ? "Submit"
               : needsPhoto

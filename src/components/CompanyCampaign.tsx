@@ -172,13 +172,16 @@ export function CompanyVisionCard({ onLaunch, launchLabel = "Plan a campaign", d
 const inputCls =
   "w-full bg-white border border-gray-200 rounded-xl px-4 py-3 text-[15px] focus:outline-none focus:border-gray-400 placeholder:text-gray-400 min-h-[48px]";
 
-export function CampaignDraftForm({ onSaved, onCancel, onReauth }: {
+export function CampaignDraftForm({ onSaved, onCancel, onReauth, initialBrief, onBriefChange }: {
+  initialBrief?: string;
+  onBriefChange?: (brief: string) => void;
   onSaved: (d: CampaignDraft) => void;
   onCancel: () => void;
   onReauth?: () => void | Promise<void>;
 }) {
   const [company, setCompany] = useState("");
-  const [brief, setBrief] = useState("");
+  const [brief, setBrief] = useState(initialBrief ?? "");
+  useEffect(() => { onBriefChange?.(brief); }, [brief, onBriefChange]);
   const [productUrl, setProductUrl] = useState("");
   const [productName, setProductName] = useState("");
   const [counts, setCounts] = useState<Record<PieceKind, number>>({ ugc: 5, article: 2, review: 10 });
@@ -190,6 +193,7 @@ export function CampaignDraftForm({ onSaved, onCancel, onReauth }: {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (initialBrief !== undefined) return; // An explicit new setup wins over a stored repeat starter.
     const repeat = sessionStorage.getItem('favour:repeat-campaign');
     if (!repeat) return;
     sessionStorage.removeItem('favour:repeat-campaign');
