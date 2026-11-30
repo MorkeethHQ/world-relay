@@ -53,7 +53,7 @@ import {
 /**
  * FavourEscrowV2 intake surface — the demand-gated USDC flow.
  *
- * ESCROW_V2_ENABLED absent => every branch here returns 404 (rail is DARK).
+ * ESCROW_V2_ENABLED gates intake. Existing, exactly bound exits stay available.
  * Custody stays retired (src/lib/custody.ts) — this rail never takes custody:
  * the poster funds the verified escrow contract from their OWN wallet, and
  * the contract binds recipient + amount at fund time.
@@ -98,6 +98,15 @@ function fundingCheckUnavailable() {
   return NextResponse.json({ error: "Escrow binding could not be confirmed. Try again later." }, { status: 503 });
 }
 
+function hasEscrowBinding(task: Task): boolean {
+  return [ESCROW_V2_VERSION, FAVOUR_POTS_VERSION].includes(task.escrowV2Version ?? 0) &&
+    /^0x[0-9a-f]{40}$/i.test(task.escrowV2Address ?? "");
+}
+
+function bindingNeedsReview() {
+  return NextResponse.json({ error: "Escrow binding requires reconciliation before this operation." }, { status: 409 });
+}
+
 function pinnedAddress(task: Task): `0x${string}` {
   return (task.escrowV2Address ?? escrowV2Address()) as `0x${string}`;
 }
@@ -122,9 +131,9 @@ function isParty(req: NextRequest, ...wallets: Array<string | null | undefined>)
 }
 
 export async function GET(req: NextRequest) {
-  if (!escrowV2Enabled()) return dark();
   const appTaskId = req.nextUrl.searchParams.get("taskId");
   if (!appTaskId) {
+    if (!escrowV2Enabled()) return dark();
     // Feature-detection surface for the client: rail is open, here are the
     // launch parameters. When the rail is dark this whole route 404s, so the
     // client treats "404" as "USDC favours unavailable".
@@ -154,10 +163,13 @@ export async function GET(req: NextRequest) {
     });
   }
   let task = await getTask(appTaskId);
+  if (task?.escrowTxHash && task.rewardType === "usdc-v2" && !hasEscrowBinding(task)) return bindingNeedsReview();
+  if (!escrowV2Enabled() && (!task || task.rewardType !== "usdc-v2")) return dark();
   if (task) {
     try { task = await fundingTarget(task, "read"); }
     catch { return fundingCheckUnavailable(); }
   }
+  if (!escrowV2Enabled() && (!task || !hasEscrowBinding(task))) return dark();
   if (task && isV4Task(task)) return v4State(req, task);
   const address = task ? pinnedAddress(task) : escrowV2Address();
   const record = await getEscrowV2Record(appTaskId, address);
@@ -179,7 +191,6 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  if (!escrowV2Enabled()) return dark();
 
   const ip = getClientIp(req);
   const { ok } = await rateLimit(`escrow-v2:${ip}`, 20, 60_000);
@@ -204,10 +215,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "action and taskId required" }, { status: 400 });
   }
 
+  if (!escrowV2Enabled() && action === "prepare-fund") return dark();
   let task = await getTask(taskId);
+  if (task?.escrowTxHash && task.rewardType === "usdc-v2" && !hasEscrowBinding(task)) return bindingNeedsReview();
   if (task && (action === "prepare-fund" || action === "verify-funded")) {
     try { task = await fundingTarget(task, action); }
     catch { return fundingCheckUnavailable(); }
+  }
+  if (!escrowV2Enabled() && (!task || !hasEscrowBinding(task))) return dark();
+  if (task?.rewardType === "usdc-v2" && action !== "prepare-fund" &&
+      action !== "verify-funded" && (!task.escrowTxHash || !hasEscrowBinding(task))) {
+    return bindingNeedsReview();
   }
   if (task && isV4Task(task)) return handleV4(req, action, task, body);
 
@@ -486,10 +504,8 @@ export async function POST(req: NextRequest) {
       if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) {
         return NextResponse.json({ error: "unauthorized" }, { status: 401 });
       }
-      const result = await refundExpiredEscrowV2(
-        taskId,
-        task ? pinnedAddress(task) : undefined
-      );
+      if (!task || task.rewardType !== "usdc-v2" || !task.escrowTxHash || !hasEscrowBinding(task)) return bindingNeedsReview();
+      const result = await refundExpiredEscrowV2(taskId, pinnedAddress(task));
       if (result && task) {
         await markEscrowV2Refunded(taskId, result.txHash).catch(console.error);
       }

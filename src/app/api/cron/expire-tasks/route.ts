@@ -4,7 +4,7 @@ import { getRedis } from "@/lib/redis";
 import { broadcastEvent } from "@/lib/sse";
 import { notifyClaimReminder } from "@/lib/notifications";
 import { refundEscrow } from "@/lib/escrow";
-import { refundExpiredEscrowV2, ESCROW_V2_CONFIRM_GRACE_S } from "@/lib/escrow-v2";
+import { refundExpiredEscrowV2, ESCROW_V2_CONFIRM_GRACE_S, ESCROW_V2_VERSION } from "@/lib/escrow-v2";
 import { FAVOUR_POTS_VERSION } from "@/lib/favour-pots";
 import { refundExpiredV4 } from "@/app/api/escrow-v2/v4";
 import { addNotification } from "@/lib/notifications-store";
@@ -37,11 +37,12 @@ export async function GET(req: NextRequest) {
     // who wants to pay late-but-good work keeps release available for two full
     // weeks past the confirm-grace window. refund() is anyone-callable on the
     // contract and ALWAYS pays the bound funder, so the relayer key gains no
-    // power here. Dark-gated: refundExpiredEscrowV2 is null while
-    // ESCROW_V2_ENABLED is absent.
+    // power here. The intake switch does not disable a bound refund.
     if (
       task.rewardType === "usdc-v2" &&
       task.escrowTxHash &&
+      /^0x[0-9a-f]{40}$/i.test(task.escrowV2Address ?? "") &&
+      (task.escrowV2Version === ESCROW_V2_VERSION || task.escrowV2Version === FAVOUR_POTS_VERSION) &&
       !task.settlementTx &&
       !task.escrowV2RefundTx &&
       now > new Date(task.deadline).getTime() + ESCROW_V2_CONFIRM_GRACE_S * 1000 + FOURTEEN_DAYS
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest) {
         ? refundExpiredV4(task)
         : refundExpiredEscrowV2(
             task.id,
-            (task.escrowV2Address ?? undefined) as `0x${string}` | undefined
+            task.escrowV2Address as `0x${string}`
           )
       ).catch((err) => {
         console.error(`[Cron] escrow-v2 refund sweep failed for task ${task.id}:`, err);

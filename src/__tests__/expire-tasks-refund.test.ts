@@ -28,7 +28,7 @@ it("keeps the confirmed refund when an old open task is also a candidate for arc
   vi.stubEnv("CRON_SECRET", "local-cron-fixture");
   state.task = {
     id: "fixture", status: "open", rewardType: "usdc-v2", escrowTxHash: "funded",
-    escrowV2Version: 4, createdAt: "2020-01-01T00:00:00Z", deadline: "2020-01-03T00:00:00Z",
+    escrowV2Version: 4, escrowV2Address: "0x" + "01".repeat(20), createdAt: "2020-01-01T00:00:00Z", deadline: "2020-01-03T00:00:00Z",
     claimant: null, description: "Local fixture", onChainId: null,
   };
   state.stored = { ...state.task };

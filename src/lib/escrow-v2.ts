@@ -264,7 +264,7 @@ export async function getEscrowV2Record(
   appTaskId: string,
   contractAddress?: `0x${string}`
 ): Promise<EscrowV2Record | null> {
-  if (!escrowV2Enabled()) return null;
+  if (!contractAddress && !escrowV2Enabled()) return null;
   const rec = await publicClient().readContract({
     address: contractAddress ?? escrowV2Address(),
     abi: ESCROW_V2_ABI,
@@ -318,7 +318,7 @@ export async function verifyEscrowV2Receipt(
   appTaskId: string,
   contractAddress?: `0x${string}`
 ): Promise<boolean> {
-  if (!escrowV2Enabled()) return false;
+  if (!contractAddress && !escrowV2Enabled()) return false;
   if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) return false;
   const address = (contractAddress ?? escrowV2Address()).toLowerCase();
   const taskIdHash = escrowV2TaskId(appTaskId).toLowerCase();
@@ -403,7 +403,7 @@ export function buildReleaseTransaction(
   appTaskId: string,
   contractAddress?: `0x${string}`
 ): MiniKitTxPayload | null {
-  if (!escrowV2Enabled()) return null;
+  if (!contractAddress && !escrowV2Enabled()) return null;
   return {
     chainId: WORLD_CHAIN_ID,
     transactions: [
@@ -426,7 +426,7 @@ export function buildRefundTransaction(
   appTaskId: string,
   contractAddress?: `0x${string}`
 ): MiniKitTxPayload | null {
-  if (!escrowV2Enabled()) return null;
+  if (!contractAddress && !escrowV2Enabled()) return null;
   return {
     chainId: WORLD_CHAIN_ID,
     transactions: [
@@ -466,7 +466,7 @@ export async function findEscrowV2EventTx(
   eventTopic0: `0x${string}`,
   contractAddress?: `0x${string}`
 ): Promise<string | null> {
-  if (!escrowV2Enabled()) return null;
+  if (!contractAddress && !escrowV2Enabled()) return null;
   try {
     const client = publicClient();
     const head = await client.getBlockNumber();
@@ -502,7 +502,7 @@ export async function refundExpiredEscrowV2(
   appTaskId: string,
   contractAddress?: `0x${string}`
 ): Promise<{ txHash: string } | null> {
-  if (!escrowV2Enabled()) return null;
+  if (!contractAddress && !escrowV2Enabled()) return null;
   const key = process.env.XMTP_WALLET_KEY;
   if (!key) return null;
   const formatted = (key.startsWith("0x") ? key : `0x${key}`) as `0x${string}`;

@@ -151,6 +151,21 @@ beforeEach(() => {
 });
 
 describe("A. routing and switch-over", () => {
+  it.each([3, 4])("keeps refunds available on rail %s while new funding is off", async (version) => {
+    vi.stubEnv("ESCROW_V2_ENABLED", "");
+    seed({ escrowTxHash: TX, escrowV2Version: version, escrowV2Address: version === 4 ? favourPotsAddress() : escrowV2Address() });
+    chain.v2Record = { status: 1, amount: 100_000n, recipient: HELPER, funder: POSTER, deadline: 1n };
+    chain.favour = funded({ deadline: 1n });
+    expect((await get()).status).toBe(404);
+    expect((await post({ action: "prepare-refund", taskId: "fav-1" })).status).toBe(200);
+  });
+
+  it("does not use the current default for a funded row with missing binding details", async () => {
+    seed({ escrowTxHash: TX, escrowV2Version: null });
+    expect((await get("fav-1")).status).toBe(409);
+    expect((await post({ action: "prepare-refund", taskId: "fav-1" })).status).toBe(409);
+  });
+
   it("rail info: new fundings go to FavourPots with the fee and 0.1 minimum", async () => {
     const r = await (await get()).json();
     expect(r.rail).toBe(4);

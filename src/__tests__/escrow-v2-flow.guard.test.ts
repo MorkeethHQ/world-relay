@@ -179,7 +179,7 @@ function escrowReq(body: Record<string, unknown>) {
   }) as never;
 }
 function escrowGet(taskId?: string) {
-  return new Request(`http://localhost/api/escrow-v2${taskId ? `?taskId=${taskId}` : ""}`) as never;
+  return new NextRequest(`http://localhost/api/escrow-v2${taskId ? `?taskId=${taskId}` : ""}`);
 }
 function taskReq(body: Record<string, unknown>) {
   return new Request("http://localhost/api/tasks", {
@@ -336,7 +336,7 @@ describe("class 4/5 — fund step is demand-gated and single-shot", () => {
   });
 
   it("already funded in the app => 409", async () => {
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     const res = await escrowPOST(escrowReq({ action: "prepare-fund", taskId: "task-1", poster: POSTER }));
     expect(res.status).toBe(409);
   });
@@ -350,7 +350,7 @@ describe("class 4/5 — fund step is demand-gated and single-shot", () => {
 
   it("ESCROW_V2_MAX_CONCURRENT, when set, blocks the Nth open funded escrow", async () => {
     vi.stubEnv("ESCROW_V2_MAX_CONCURRENT", "1");
-    seedV2Task({ id: "task-0", escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ id: "task-0", escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     seedV2Task();
     const res = await escrowPOST(escrowReq({ action: "prepare-fund", taskId: "task-1", poster: POSTER }));
     expect(res.status).toBe(429);
@@ -410,7 +410,7 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
   });
 
   it("verify-released refuses while the chain still shows Funded — nothing books", async () => {
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 1 };
     const res = await escrowPOST(escrowReq({ action: "verify-released", taskId: "task-1", txHash: TX }));
     expect(res.status).toBe(409);
@@ -419,7 +419,7 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
   });
 
   it("verify-released books USDC exactly once on chain-shown Released", async () => {
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 2 };
     chain.eventTx = "0x" + "cd".repeat(32);
     const res = await escrowPOST(escrowReq({ action: "verify-released", taskId: "task-1" }));
@@ -436,7 +436,7 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
   });
 
   it("verify-refunded terminalizes the task on chain-shown Refunded, never as completed", async () => {
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(1), status: 3 };
     chain.eventTx = "0x" + "ef".repeat(32);
     const res = await escrowPOST(escrowReq({ action: "verify-refunded", taskId: "task-1" }));
@@ -449,7 +449,7 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
 
   it("refund-expired sweep requires the cron secret", async () => {
     vi.stubEnv("CRON_SECRET", "s3cret");
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     const res = await escrowPOST(escrowReq({ action: "refund-expired", taskId: "task-1" }));
     expect(res.status).toBe(401);
   });
@@ -470,7 +470,7 @@ describe("escrow wallets reach a signed-in party only", () => {
   const names = (text: string) => [POSTER, CLAIMANT].filter((w) => text.toLowerCase().includes(w.toLowerCase()));
 
   it("GET ?taskId: signed out and a signed-in stranger read the state, never a wallet", async () => {
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(1), status: 1 };
     for (const who of [null, ATTACKER]) {
       viewer.wallet = who;
@@ -486,7 +486,7 @@ describe("escrow wallets reach a signed-in party only", () => {
   });
 
   it("GET ?taskId: the poster and the claimant read both wallets", async () => {
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(1), status: 1 };
     for (const who of [POSTER, CLAIMANT.toLowerCase()]) {
       viewer.wallet = who;
@@ -496,7 +496,7 @@ describe("escrow wallets reach a signed-in party only", () => {
   });
 
   it("prepare-refund names the funder to a party only; the refund payload is the same for all", async () => {
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT });
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(1), status: 1 };
     viewer.wallet = null;
     const anon = await escrowPOST(escrowReq({ action: "prepare-refund", taskId: "task-1" }));

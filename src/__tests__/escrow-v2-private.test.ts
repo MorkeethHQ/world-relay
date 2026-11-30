@@ -81,7 +81,7 @@ beforeEach(() => {
   vi.stubEnv("SESSION_SECRET", "test-secret-not-a-real-one");
   tasks.clear();
   fundingIntents.clear();
-  tasks.set("task-1", { id: "task-1", poster: POSTER, claimant: CLAIMANT, status: "claimed", rewardType: "usdc-v2", bountyUsdc: 5, escrowV2Address: CONTRACT, escrowTxHash: "0x" + "ab".repeat(32) });
+  tasks.set("task-1", { id: "task-1", poster: POSTER, claimant: CLAIMANT, status: "claimed", rewardType: "usdc-v2", bountyUsdc: 5, escrowV2Address: CONTRACT, escrowV2Version: 3, escrowTxHash: "0x" + "ab".repeat(32) });
   // Funded, past its deadline, so prepare-refund answers with a payload.
   chain.record = { funder: FUNDER, recipient: RECIPIENT, amount: BigInt(5_000_000), deadline: BigInt(1), status: 1 };
 });
