@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { Task } from "@/lib/types";
 import type { PayoutResult } from "@/lib/campaign-unlock";
 
+// These unit tests exercise the isolated sender with the production hold bypassed in the test only.
+vi.mock("@/lib/campaign-payout-hold", () => ({ campaignPayoutsHeld: false }));
+
 // In-memory Redis: enough surface for campaign-unlock (get/set/incr/decr/sadd/srem/smembers/del).
 const mockStore = new Map<string, unknown>();
 const mockSets = new Map<string, Set<string>>();

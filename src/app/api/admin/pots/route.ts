@@ -1,21 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
-import { keccak256, toBytes } from "viem";
+import { campaignPayoutHoldMessage } from "@/lib/campaign-payout-hold";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
 import { usdToUnits } from "@/lib/escrow-v2";
 import {
   buildFundCampaignTx,
   currentFeeBps,
   favourPotsAddress,
-  feeLine,
   feesAccrued,
   formatUsdc,
   getCampaignRecord,
   minFavourUnits,
   operatorAddress,
   serverOpenCampaign,
-  serverPayFromPot,
-  splitFee,
   withdrawFeesBestEffort,
 } from "@/lib/favour-pots";
 import { FAVOUR_POTS_SETTINGS, ORIGINAL_FAVOUR_POTS_ADDRESS } from "@/lib/favour-pots-v3";
@@ -29,9 +26,7 @@ import { trackEvent } from "@/lib/track";
  *   open           { capUsd }                          server key opens a USDC pot, returns its id
  *   status         { campaignId }                      pot balance, cap, fee, fees waiting
  *   prepare-fund   { campaignId, amountUsd }           MiniKit Permit2 batch: any World App wallet tops up
- *   pay            { campaignId, favour, recipient, amountUsd }
- *                                                      server key pays one favour from the pot to the helper,
- *                                                      then sends accrued fees to the fee address
+ *   pay            campaign payouts are on hold
  *   withdraw-fees  {}                                  sends accrued fees to the fee address
  *
  * The server key is the contract's OPERATOR: it can open pots and pay favours up to each pot's cap.
@@ -150,35 +145,8 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ payload: buildFundCampaignTx(id, amount, address), amount: amount.toString() });
       }
 
-      case "pay": {
-        const id = campaignIdOf(body.campaignId);
-        const amount = usd(body.amountUsd);
-        const favour = typeof body.favour === "string" ? body.favour.trim() : "";
-        if (!id || !amount || !favour || !isWallet(body.recipient)) {
-          return NextResponse.json({ error: "campaignId, favour, recipient wallet and amountUsd required" }, { status: 400 });
-        }
-        const address = await potContract(id, body.contract);
-        if (!address) return requirePotContract();
-        const c = await getCampaignRecord(id, address);
-        if (!c) return NextResponse.json({ error: "No such pot" }, { status: 404 });
-        if (amount < minFavourUnits() || amount > c.cap) {
-          return NextResponse.json({ error: `Amount must be between 0.10 and the pot's cap (${formatUsdc(c.cap)} USDC)` }, { status: 400 });
-        }
-        if (amount > c.balance) return NextResponse.json({ error: "Not enough in the pot" }, { status: 400 });
-        // The favour key is namespaced to the pot on-chain; each key pays once.
-        const key = keccak256(toBytes(`favour:${favour}`));
-        const txHash = await serverPayFromPot(id, key, body.recipient, amount, address);
-        const feeTx = await withdrawFeesBestEffort(address);
-        const { net, fee } = splitFee(amount, c.feeBps);
-        trackEvent("favour_pot_paid", { campaignId: id.toString(), amount: formatUsdc(amount) }).catch(() => {});
-        return NextResponse.json({
-          txHash,
-          feeTx,
-          paidUsd: formatUsdc(net),
-          feeUsd: formatUsdc(fee),
-          line: feeLine(amount, c.feeBps),
-        });
-      }
+      case "pay":
+        return NextResponse.json({ error: campaignPayoutHoldMessage }, { status: 409 });
 
       case "withdraw-fees": {
         const txHash = await withdrawFeesBestEffort();

@@ -1,3 +1,4 @@
+import { campaignPayoutsHeld } from "./campaign-payout-hold";
 import { parseUnits } from "viem";
 import type { Task } from "./types";
 import { getCampaign } from "./campaigns";
@@ -192,6 +193,8 @@ export async function tryUnlockPayout(
       }
       // reverted: safe to re-send below (slot stays reserved).
     }
+
+    if (campaignPayoutsHeld) return null;
 
     // Pot accounting: reserve a slot BEFORE sending so concurrent unlocks can't
     // overdraw. A reservation survives retries and is only made once per wallet.

@@ -1,3 +1,4 @@
+import { campaignPayoutsHeld, campaignPayoutHoldMessage } from "./campaign-payout-hold";
 /**
  * FavourPots rail (version 4): FAVOUR v3 money on World Chain mainnet.
  *
@@ -411,6 +412,7 @@ export async function serverPayFromPot(
   amount: bigint,
   address = favourPotsAddress()
 ): Promise<string> {
+  if (campaignPayoutsHeld) throw new Error(campaignPayoutHoldMessage);
   return writeAndWait("payFromPot", [campaignId, key, recipient, amount], address);
 }
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { MiniKit } from "@worldcoin/minikit-js";
+import { campaignPayoutHoldMessage } from "@/lib/campaign-payout-hold";
 
 /**
  * Admin pots: open a campaign pot, fund it from World App (Permit2), pay a favour from it.
@@ -38,9 +39,6 @@ export default function AdminPotsPage() {
   const [pot, setPot] = useState<Pot | null>(null);
   const [cap, setCap] = useState("5");
   const [fundAmount, setFundAmount] = useState("1");
-  const [payFavour, setPayFavour] = useState("");
-  const [payTo, setPayTo] = useState("");
-  const [payAmount, setPayAmount] = useState("0.1");
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -113,24 +111,9 @@ export default function AdminPotsPage() {
       throw new Error("World Chain has not confirmed it yet. Refresh in a minute.");
     });
 
-  const pay = () =>
-    run("pay", async () => {
-      const d = await call(secret, {
-        action: "pay",
-        campaignId: potId,
-        contract: potAddress,
-        favour: payFavour,
-        recipient: payTo.trim(),
-        amountUsd: Number(payAmount),
-      });
-      setNote({ ok: true, text: `Paid ${d.paidUsd} USDC to the helper. Fee ${d.feeUsd} USDC ${d.feeTx ? "sent to the fee address" : "waiting in the contract"}.` });
-      await refresh();
-    });
-
   const field = "w-full rounded-xl border border-gray-200 px-3 py-2 text-sm";
   const btn = "w-full rounded-xl bg-gray-900 text-white py-3 text-sm font-semibold disabled:opacity-40";
   const feePct = pot ? (pot.feeBps / 100).toFixed(1) : "2.5";
-  const net = (Number(payAmount) * (1 - (pot?.feeBps ?? 250) / 10000)).toFixed(4);
 
   return (
     <main className="max-w-lg mx-auto p-4 flex flex-col gap-5">
@@ -169,12 +152,7 @@ export default function AdminPotsPage() {
       </section>
 
       <section className="flex flex-col gap-2 border-t pt-4">
-        <p className="text-sm font-semibold">3. Pay a favour from the pot</p>
-        <input className={field} placeholder="Favour (task id or name, each pays once)" value={payFavour} onChange={(e) => setPayFavour(e.target.value)} />
-        <input className={field} placeholder="Helper wallet 0x..." value={payTo} onChange={(e) => setPayTo(e.target.value)} />
-        <input className={field} inputMode="decimal" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
-        <p className="text-xs text-gray-500">Helper receives {net} USDC. FAVOUR fee {feePct}% is taken at payout, never on deposit.</p>
-        <button className={btn} disabled={!secret || !potId || !payFavour || !payTo || !!busy} onClick={pay}>{busy === "pay" ? "Paying..." : "Pay helper"}</button>
+        <p className="text-sm text-gray-700">{campaignPayoutHoldMessage}</p>
       </section>
 
       {note && <p className={`text-sm ${note.ok ? "text-green-700" : "text-red-600"}`}>{note.text}</p>}
