@@ -224,6 +224,13 @@ describe("A. routing and switch-over", () => {
 });
 
 describe("B. fund", () => {
+  it("honours the configured outstanding escrow cap across both payment rails", async () => {
+    vi.stubEnv("ESCROW_V2_MAX_CONCURRENT", "1");
+    seed({ id: "older-open", escrowTxHash: TX, escrowV2Version: 3, escrowV2Address: escrowV2Address() });
+    seed();
+    expect((await post({ action: "prepare-fund", taskId: "fav-1", poster: POSTER })).status).toBe(429);
+  });
+
   it("0.1 USDC: poster gets [permit2.approve, fundFavourWithPermit2] with the server key as releaser", async () => {
     seed();
     const res = await post({ action: "prepare-fund", taskId: "fav-1", poster: POSTER });
@@ -383,6 +390,7 @@ describe("Existing funded escrows during a deployment", () => {
     expect(pots.withdrawFeesBestEffort).toHaveBeenLastCalledWith(storedContract);
     seed(pinnedTask);
     const task = tasks.get("fav-1")! as unknown as import("@/lib/types").Task;
+    vi.mocked(pots.verifyPotsReceipt).mockResolvedValueOnce(true);
     expect(await refundExpiredV4(task)).not.toBeNull();
     expect(pots.serverRefundFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), storedContract);
   });
