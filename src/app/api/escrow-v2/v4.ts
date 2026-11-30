@@ -19,6 +19,7 @@ import {
   minFavourUnits,
   newFundingRailVersion,
   operatorAddress,
+  readFavourPayout,
   serverRefundFavour,
   serverReleaseFavour,
   splitFee,
@@ -74,14 +75,19 @@ function adminOk(secret: unknown): boolean {
 }
 
 /** Books a verified payout exactly once (same side effects as the V2_1 release). */
-async function bookRelease(task: Task, txHash: string) {
-  const updated = await markEscrowV2Settled(task.id, txHash);
+async function bookRelease(task: Task, txHash: string, id: `0x${string}`, gross: bigint, feeBps: number) {
+  const payout = await readFavourPayout(txHash, id, addressFor(task));
+  const expected = splitFee(gross, feeBps);
+  if (!payout || !task.claimant || payout.recipient.toLowerCase() !== task.claimant.toLowerCase() ||
+      gross !== usdToUnits(task.bountyUsdc) || payout.net !== expected.net || payout.fee !== expected.fee) return null;
+  const paidUsdc = Number(payout.net) / 1_000_000;
+  const updated = await markEscrowV2Settled(task, txHash, paidUsdc);
   if (updated && task.claimant) {
-    recordCompletion(task.claimant, task.bountyUsdc, task.verificationResult?.confidence ?? 0.75, task.claimantVerification || undefined, true).catch(console.error);
+    recordCompletion(task.claimant, paidUsdc, task.verificationResult?.confidence ?? 0.75, task.claimantVerification || undefined, true).catch(console.error);
     getReputation(task.claimant)
       .then((rep) => recordFavourCompleted(task.claimant!, rep.currentStreak, completionPointsFor(task.rewardType, task.bountyUsdc)))
       .catch(console.error);
-    notifyPaymentReleased(task.claimant, task.bountyUsdc).catch(console.error);
+    notifyPaymentReleased(task.claimant, paidUsdc).catch(console.error);
     addNotification({
       userId: task.claimant,
       type: "payment_released",
@@ -91,8 +97,10 @@ async function bookRelease(task: Task, txHash: string) {
     }).catch(console.error);
   }
   // Fees reach Oscar's fee address only when withdrawn; do it right after each payout.
-  withdrawFeesBestEffort(addressFor(task)).catch(() => {});
-  trackEvent("favour_pots_released", { taskId: task.id, bounty: task.bountyUsdc }).catch(() => {});
+  if (updated) {
+    withdrawFeesBestEffort(addressFor(task)).catch(() => {});
+    trackEvent("favour_pots_released", { taskId: task.id, bounty: paidUsdc }).catch(() => {});
+  }
   return updated;
 }
 
@@ -250,8 +258,8 @@ export async function handleV4(
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
       const hash = await serverReleaseFavour(id, task.claimant, address);
-      const updated = await bookRelease(task, hash);
-      return NextResponse.json({ released: !!updated, txHash: hash });
+      const updated = await bookRelease(task, hash, id, rec.amount, rec.feeBps);
+      return NextResponse.json({ released: !!updated, txHash: hash }, { status: updated ? 200 : 409 });
     }
 
     case "verify-released": {
@@ -266,8 +274,8 @@ export async function handleV4(
       if (!confirmed) {
         return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet, try again shortly" }, { status: 409 });
       }
-      const updated = await bookRelease(task, confirmed);
-      return NextResponse.json({ released: !!updated });
+      const updated = await bookRelease(task, confirmed, id, rec.amount, rec.feeBps);
+      return NextResponse.json({ released: !!updated }, { status: updated ? 200 : 409 });
     }
 
     case "prepare-refund": {

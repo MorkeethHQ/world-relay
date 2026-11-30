@@ -62,6 +62,7 @@ export const PUBLIC_TASK_KEYS = [
   "requiresClaim",
   "pendingRelease",
   "settlementTx",
+  "escrowV2PaidUsdc",
   "escrowV2Address",
   "escrowV2Version",
   "escrowV2RefundTx",

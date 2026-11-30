@@ -102,6 +102,7 @@ export type Task = {
   // refund tx here. All three are receipt-verified before storage.
   escrowV2Address?: string | null;
   escrowV2Version?: number | null;
+  escrowV2PaidUsdc?: number | null;
   escrowV2RefundTx?: string | null;
   maxCompletions: number;
   completionCount: number;

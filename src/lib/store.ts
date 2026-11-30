@@ -530,19 +530,36 @@ export async function markEscrowV2Funded(
 }
 
 export async function markEscrowV2Settled(
-  id: string,
-  releaseTxHash: string
+  task: Task,
+  releaseTxHash: string,
+  paidUsdc: number
 ): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task || task.rewardType !== "usdc-v2" || !task.escrowV2Address) return null;
-  task.status = "completed";
-  task.pendingRelease = false;
-  task.settlementTx = releaseTxHash;
-  task.completionCount = Math.max(task.completionCount || 0, 1);
-  await persistTask(task);
-  // Funder earns points on the CONFIRMED settlement — same rule as v1.
-  await recordFundingReward(task).catch(() => {});
-  return task;
+  const redis = getRedis();
+  if (!redis) throw new Error("Task storage is unavailable");
+  if (!task.claimant || !task.escrowV2Address || task.escrowV2Version == null) return null;
+  const changed = await redis.eval(
+    `local raw = redis.call('GET', KEYS[1])
+     if not raw then return 0 end
+     local row = cjson.decode(raw)
+     local function present(v) return v and v ~= cjson.null end
+     if row.rewardType ~= 'usdc-v2' or present(row.settlementTx) or present(row.escrowV2RefundTx) then return 0 end
+     if row.claimant ~= ARGV[1] or row.escrowV2Address ~= ARGV[2] or tostring(row.escrowV2Version) ~= ARGV[3] then return 0 end
+     if row.bountyUsdc ~= tonumber(ARGV[4]) then return 0 end
+     row.status = 'completed'
+     row.pendingRelease = false
+     row.settlementTx = ARGV[5]
+     row.escrowV2PaidUsdc = tonumber(ARGV[6])
+     row.completionCount = math.max(row.completionCount or 0, 1)
+     redis.call('SET', KEYS[1], cjson.encode(row))
+     return 1`,
+    [`${TASK_PREFIX}${task.id}`],
+    [task.claimant, task.escrowV2Address, String(task.escrowV2Version), String(task.bountyUsdc), releaseTxHash, String(paidUsdc)]
+  );
+  if (changed !== 1) return null;
+  const updated = await getTask(task.id);
+  if (!updated) return null;
+  await recordFundingReward(updated).catch(() => {});
+  return updated;
 }
 
 export async function markEscrowV2Refunded(

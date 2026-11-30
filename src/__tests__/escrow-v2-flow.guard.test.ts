@@ -113,8 +113,8 @@ vi.mock("@/lib/store", () => ({
     t.escrowV2Version = info.version;
     return t;
   },
-  markEscrowV2Settled: async (id: string, tx: string) => {
-    const t = tasks.get(id);
+  markEscrowV2Settled: async (task: { id: string }, tx: string) => {
+    const t = tasks.get(task.id);
     if (!t || t.rewardType !== "usdc-v2" || !t.escrowV2Address) return null;
     t.status = "completed";
     t.pendingRelease = false;

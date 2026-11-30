@@ -303,6 +303,25 @@ export async function verifyPotsReceipt(
   }
 }
 
+/** Confirm the actual transfer represented by a mined FavourReleased event. */
+export async function readFavourPayout(hash: string, id: `0x${string}`, address: `0x${string}`) {
+  if (!/^0x[0-9a-f]{64}$/i.test(hash)) return null;
+  try {
+    const receipt = await publicClient().getTransactionReceipt({ hash: hash as `0x${string}` });
+    if (receipt.status !== "success") return null;
+    const log = receipt.logs.find((candidate) =>
+      candidate.address.toLowerCase() === address.toLowerCase() &&
+      candidate.topics[0]?.toLowerCase() === EVENT_FAVOUR_RELEASED.toLowerCase() &&
+      candidate.topics[1]?.toLowerCase() === id.toLowerCase()
+    );
+    if (!log) return null;
+    const decoded = decodeEventLog({ abi: FAVOUR_POTS_ABI, eventName: "FavourReleased", data: log.data, topics: log.topics });
+    return { recipient: decoded.args.recipient, net: decoded.args.net, fee: decoded.args.fee };
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // MiniKit payloads (signed by the user's World App wallet)
 // ---------------------------------------------------------------------------

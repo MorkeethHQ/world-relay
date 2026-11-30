@@ -26,6 +26,7 @@ const chain = vi.hoisted(() => ({
   eventTx: null as string | null,
   released: [] as Array<{ id: string; to: string }>,
   withdrawn: 0,
+  payout: null as null | { recipient: string; net: bigint; fee: bigint },
 }));
 
 const OPERATOR = "0x1101158041Fd96f21CBcbb0E752a9A2303E6D70e";
@@ -55,6 +56,7 @@ vi.mock("@/lib/favour-pots", async (importOriginal) => {
     getFavourRecord: vi.fn(async () => chain.favour ?? { status: 0 }),
     findPotsEventTx: vi.fn(async () => chain.eventTx),
     verifyPotsReceipt: vi.fn(async () => false),
+    readFavourPayout: vi.fn(async () => chain.payout),
     serverReleaseFavour: vi.fn(async (id: string, to: string) => {
       chain.released.push({ id, to });
       return "0x" + "cd".repeat(32);
@@ -79,8 +81,8 @@ vi.mock("@/lib/store", () => ({
     Object.assign(t, { escrowTxHash: info.fundTxHash, escrowV2Address: info.contractAddress, escrowV2Version: info.version });
     return t;
   },
-  markEscrowV2Settled: async (id: string, tx: string) => {
-    const t = tasks.get(id);
+  markEscrowV2Settled: async (task: { id: string }, tx: string) => {
+    const t = tasks.get(task.id);
     if (!t || !t.escrowV2Address) return null;
     Object.assign(t, { status: "completed", settlementTx: tx });
     return t;
@@ -144,7 +146,7 @@ beforeEach(() => {
   vi.stubEnv("ADMIN_SECRET", "s3cret-admin");
   tasks.clear();
   fundingIntents.clear();
-  Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0 });
+  Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0, payout: { recipient: HELPER, net: 97_500n, fee: 2_500n } });
   recordCompletion.mockClear();
 });
 
@@ -317,6 +319,15 @@ describe("D. release", () => {
     expect(chain.released).toEqual([{ id: favourIdFor(POSTER, "fav-1"), to: HELPER }]);
     expect(recordCompletion).toHaveBeenCalledTimes(1);
     expect(chain.withdrawn).toBe(1);
+  });
+
+  it("does not credit the listed helper when the confirmed payout names a different recipient", async () => {
+    seed(pinned);
+    chain.favour = funded({ status: 2 });
+    chain.eventTx = TX;
+    chain.payout = { recipient: POSTER, net: 97_500n, fee: 2_500n };
+    expect((await post({ action: "verify-released", taskId: "fav-1" })).status).toBe(409);
+    expect(recordCompletion).not.toHaveBeenCalled();
   });
 
   it("verify-released only when the chain shows Released and an event exists", async () => {

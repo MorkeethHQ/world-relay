@@ -383,13 +383,17 @@ export async function POST(req: NextRequest) {
       if (!confirmedTx) {
         return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet — try again shortly" }, { status: 409 });
       }
-      const updated = await markEscrowV2Settled(taskId, confirmedTx);
+      if (!task.claimant || record.recipient.toLowerCase() !== task.claimant.toLowerCase() || record.amount !== usdToUnits(task.bountyUsdc)) {
+        return NextResponse.json({ released: false, error: "Confirmed payout differs from the task. Payment accounting needs review." }, { status: 409 });
+      }
+      const paidUsdc = Number(record.amount) / 1_000_000;
+      const updated = await markEscrowV2Settled(task, confirmedTx, paidUsdc);
       if (updated && task.claimant) {
         // Book the dollars HERE and only here (see reward.ts: hasOnChainEscrow
         // stays false for v2, so the AI proof-pass path cannot double-book).
         recordCompletion(
           task.claimant,
-          task.bountyUsdc,
+          paidUsdc,
           task.verificationResult?.confidence ?? 0.75,
           task.claimantVerification || undefined,
           true
@@ -403,16 +407,16 @@ export async function POST(req: NextRequest) {
             )
           )
           .catch(console.error);
-        notifyPaymentReleased(task.claimant, task.bountyUsdc).catch(console.error);
+        notifyPaymentReleased(task.claimant, paidUsdc).catch(console.error);
         addNotification({
           userId: task.claimant,
           type: "payment_released",
           title: "Payment released!",
-          body: `$${task.bountyUsdc} USDC sent to your wallet.`,
+          body: `$${paidUsdc} USDC sent to your wallet.`,
           taskId,
         }).catch(console.error);
       }
-      trackEvent("escrow_v2_released", { taskId, bounty: task.bountyUsdc }).catch(() => {});
+      trackEvent("escrow_v2_released", { taskId, bounty: paidUsdc }).catch(() => {});
       return NextResponse.json({ released: !!updated });
     }
 
