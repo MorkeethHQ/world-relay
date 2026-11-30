@@ -517,11 +517,20 @@ export async function refundExpiredEscrowV2(
     chain: worldchain,
     transport: http(RPC_URL),
   });
+  const address = contractAddress ?? escrowV2Address();
+  const id = escrowV2TaskId(appTaskId);
   const txHash = await client.writeContract({
-    address: contractAddress ?? escrowV2Address(),
+    address,
     abi: ESCROW_V2_ABI,
     functionName: "refund",
-    args: [escrowV2TaskId(appTaskId)],
+    args: [id],
   });
-  return { txHash };
+  const receipt = await publicClient().waitForTransactionReceipt({ hash: txHash }).catch(() => null);
+  if (receipt?.status !== "success" || receipt.transactionHash.toLowerCase() !== txHash.toLowerCase()) return null;
+  const confirmed = receipt.logs.some((log) =>
+    log.address.toLowerCase() === address.toLowerCase() &&
+    log.topics[0]?.toLowerCase() === ESCROW_V2_EVENT_REFUNDED.toLowerCase() &&
+    log.topics[1]?.toLowerCase() === id.toLowerCase()
+  );
+  return confirmed ? { txHash } : null;
 }
