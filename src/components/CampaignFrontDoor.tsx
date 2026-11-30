@@ -3,7 +3,7 @@
 import { FavourPageHero } from "./FavourPageHero";
 import { useState } from "react";
 import { UsdcEntryCard } from "./UsdcEntryCard";
-import { WelcomeStories, StorySegments } from "@/components/WelcomeStories";
+import { WelcomeStories } from "@/components/WelcomeStories";
 import { storyArt } from "@/lib/welcome-stories";
 import { CAMPAIGNS, type Campaign } from "@/lib/campaigns";
 import type { CampaignStage } from "@/lib/campaign-stage";
@@ -36,22 +36,18 @@ export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, o
   const hero = welcome?.campaign ?? originalWelcome;
   const steps = welcome?.steps ?? [];
   const done = steps.filter((s) => s.state === "done").length;
-  const rewards = steps.map((s) => s.points);
-  const rewardLabel = rewards.length ? Math.min(...rewards) === Math.max(...rewards) ? `${rewards[0]} points per accepted favour` : `${Math.min(...rewards)} to ${Math.max(...rewards)} points per accepted favour` : `Up to ${hero.rewardPerTask} points per accepted favour`;
   const registry = [...CAMPAIGNS, ...campaigns.filter((c) => !CAMPAIGNS.some((saved) => saved.id === c.id))];
   const cards = registry.filter((c) => c.id !== "first-favour" && Date.parse(c.endsAt) > Date.now());
   const c = stage.company;
   return (
     <section aria-label="Campaigns" className="campaign-stage campaign-discovery stories-discovery">
       <article className="welcome-hero story-home-hero">
-        <div className="story-home-segments"><StorySegments steps={steps} signedIn={signedIn} /></div>
         <img src="/campaign-friends.jpg" alt="People working together on a shared goal" />
         <div className="welcome-shade" />
         <div className="welcome-copy">
           <p className="campaign-kicker">Open campaign · By FAVOUR</p>
           <h3>{hero.name}</h3>
           <p>Do a small real task, show your work, get it accepted.</p>
-          <div className="welcome-reward"><span>{rewardLabel}</span><span>{signedIn && steps.length > 0 ? `${done} of ${steps.length} accepted` : steps.length > 0 ? `${steps.length} connected steps` : "Connected steps"}</span></div>
           <button type="button" onClick={onOpenWelcome} disabled={!welcome} aria-disabled={!welcome}>{welcomeLoading ? "Loading campaign…" : !welcome ? "Campaign unavailable" : signedIn && done > 0 ? "Continue campaign" : "Explore campaign"} <span aria-hidden>↗</span></button>
         </div>
       </article>

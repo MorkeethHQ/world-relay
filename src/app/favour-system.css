@@ -57,8 +57,6 @@
 .favour-ui nav[aria-label="Main navigation"]{background:#111;border-top-color:var(--favour-border)}
 .favour-ui nav[aria-label="Main navigation"] button{background:#111!important;color:var(--favour-muted)!important;border-radius:0}
 .favour-ui nav[aria-label="Main navigation"] button[aria-current=page]{color:#fff!important;opacity:1}
-.favour-ui nav[aria-label="Main navigation"] button[aria-current=page]>span:first-child{background:#f5f5f0;color:#111;border-radius:9px;padding:5px}
-.favour-ui nav[aria-label="Main navigation"] button>span:first-child{padding:5px;min-height:32px}
 .favour-ui nav[aria-label="Main navigation"]>div{min-height:70px}
 .favour-ui main.viewport-clip{padding-bottom:calc(76px + env(safe-area-inset-bottom,0px))}
 @media(max-width:700px){
@@ -77,13 +75,12 @@
 .favour-ui :is(.text-amber-600,.text-amber-700,.text-yellow-600,.text-yellow-700,.text-warning-600,.text-warning-700){color:#f2ce86}
 .favour-ui :is(.text-red-600,.text-red-700,.text-error-600,.text-error-700){color:#ffb0a6}
 .favour-ui :is(.text-blue-600,.text-blue-700,.text-indigo-600){color:#b8d7ff}
-.favour-ui nav[aria-label="Main navigation"] img{background:#f5f5f0;border-radius:5px;padding:2px}
 .favour-ui :is(button,a):is(.bg-gray-900,.bg-gray-950,.bg-white) :is(.text-white,.text-gray-900,.text-gray-800,.text-gray-700){color:inherit}
 
 .favour-ui .proof-consent-panel p,.favour-ui .token-preview-note,.favour-ui .token-preview-steps p,.favour-ui .campaign-loop :is(b,span){color:var(--favour-muted)}
 .favour-ui .token-preview-steps li>span{color:#d0d0c7}
 .favour-ui nav[aria-label="Main navigation"] button{opacity:1}
-.favour-ui nav[aria-label="Main navigation"] button[aria-current=page]>span:last-child{font-weight:800;text-decoration:underline;text-underline-offset:4px}
+.favour-ui nav[aria-label="Main navigation"] button[aria-current=page]>span:last-child{font-weight:700}
 .favour-ui .fv>div.pb-28,.favour-ui .max-w-lg>div.pb-28{padding-bottom:32px}
 
 .favour-ui .token-preview-action{background:#f5f5f0;color:#141413;border:1px solid #f5f5f0}
@@ -113,3 +110,5 @@
   .stories-discovery .story-home-hero { min-height: 500px; border-radius: 24px; }
   .story-home-hero .welcome-copy { padding-top: 160px; }
 }
+
+.favour-ui .campaign-wordmark { font-size: 18px; font-weight: 750; letter-spacing: -0.04em; }

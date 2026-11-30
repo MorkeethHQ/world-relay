@@ -1359,7 +1359,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
           pages now; this screen is only the board. */}
       <div className="sticky top-0 z-10 bg-white border-b border-gray-100">
         <div className="flex items-center justify-between px-6 py-3">
-          <h1 className="text-[18px] font-bold tracking-tight text-gray-900">FAVOUR</h1>
+          <h1 className="campaign-wordmark text-gray-900">FAVOUR</h1>
           {!userId && <button type="button" onClick={onReauth} className="min-h-[44px] text-[13px] font-semibold">Sign in</button>}
           {userId && (
             <button
