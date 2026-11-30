@@ -35,11 +35,27 @@ const chain = {
   eventTx: null as string | null,
 };
 
+const fundingIntents = new Map<string, { address: string; version: number }>();
+vi.mock("@/lib/escrow-funding-intent", () => ({
+  getEscrowFundingIntent: async (id: string) => fundingIntents.get(id) ?? null,
+  reserveEscrowFundingTarget: async (id: string, target: { address: string; version: number }) => {
+    const old = fundingIntents.get(id);
+    if (old) return old.address === target.address && old.version === target.version;
+    fundingIntents.set(id, target);
+    return true;
+  },
+}));
+
+vi.mock("@/lib/favour-pots", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/favour-pots")>(),
+  getFavourRecord: vi.fn(async () => ({ status: 0 })),
+}));
+
 vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/escrow-v2")>();
   return {
     ...actual,
-    getEscrowV2Record: vi.fn(async () => chain.record),
+    getEscrowV2Record: vi.fn(async () => chain.record ?? { status: 0 }),
     verifyEscrowV2Funded: vi.fn(
       async (_taskId: string, expected: { recipient: string; amount: bigint; funder: string }) => {
         const rec = chain.record;
@@ -211,6 +227,7 @@ beforeEach(() => {
   // unfunded fixtures on V2_1, which is also how every already-pinned V2_1 task behaves.
   vi.stubEnv("FAVOUR_RAIL", "v2");
   tasks.clear();
+  fundingIntents.clear();
   chain.record = null;
   chain.eventTx = null;
   recordCompletion.mockClear();

@@ -307,25 +307,25 @@ export async function verifyPotsReceipt(
 // MiniKit payloads (signed by the user's World App wallet)
 // ---------------------------------------------------------------------------
 
-function permit2Approve(amount: bigint) {
+function permit2Approve(amount: bigint, address = favourPotsAddress()) {
   return {
     to: PERMIT2_ADDRESS,
     data: encodeFunctionData({
       abi: PERMIT2_APPROVE_ABI,
       functionName: "approve",
-      args: [USDC_ADDRESS, favourPotsAddress(), amount, 0],
+      args: [USDC_ADDRESS, address, amount, 0],
     }),
   };
 }
 
 /** [permit2.approve, fundFavourWithPermit2(key, USDC, amount, releaser = server key, deadline)]. */
-export function buildFundFavourTx(appTaskId: string, amount: bigint, deadline: bigint, releaser: `0x${string}`): MiniKitTxPayload {
+export function buildFundFavourTx(appTaskId: string, amount: bigint, deadline: bigint, releaser: `0x${string}`, address = favourPotsAddress()): MiniKitTxPayload {
   return {
     chainId: WORLD_CHAIN_ID,
     transactions: [
-      permit2Approve(amount),
+      permit2Approve(amount, address),
       {
-        to: favourPotsAddress(),
+        to: address,
         data: encodeFunctionData({
           abi: FAVOUR_POTS_ABI,
           functionName: "fundFavourWithPermit2",

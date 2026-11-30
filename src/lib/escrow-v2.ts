@@ -370,10 +370,10 @@ export function buildFundTransactions(
   appTaskId: string,
   recipient: `0x${string}`,
   amountUsdc6: bigint,
-  deadlineUnix: bigint
+  deadlineUnix: bigint,
+  escrow = escrowV2Address()
 ): MiniKitTxPayload | null {
   if (!escrowV2Enabled()) return null;
-  const escrow = escrowV2Address();
   return {
     chainId: WORLD_CHAIN_ID,
     transactions: [

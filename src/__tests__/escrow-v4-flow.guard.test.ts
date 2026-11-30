@@ -30,9 +30,20 @@ const chain = vi.hoisted(() => ({
 
 const OPERATOR = "0x1101158041Fd96f21CBcbb0E752a9A2303E6D70e";
 
+const fundingIntents = new Map<string, { address: string; version: number }>();
+vi.mock("@/lib/escrow-funding-intent", () => ({
+  getEscrowFundingIntent: async (id: string) => fundingIntents.get(id) ?? null,
+  reserveEscrowFundingTarget: async (id: string, target: { address: string; version: number }) => {
+    const old = fundingIntents.get(id);
+    if (old) return old.address === target.address && old.version === target.version;
+    fundingIntents.set(id, target);
+    return true;
+  },
+}));
+
 vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/escrow-v2")>();
-  return { ...actual, getEscrowV2Record: vi.fn(async () => chain.v2Record), findEscrowV2EventTx: vi.fn(async () => null) };
+  return { ...actual, getEscrowV2Record: vi.fn(async () => chain.v2Record ?? { status: 0 }), findEscrowV2EventTx: vi.fn(async () => null) };
 });
 
 vi.mock("@/lib/favour-pots", async (importOriginal) => {
@@ -41,7 +52,7 @@ vi.mock("@/lib/favour-pots", async (importOriginal) => {
     ...actual,
     operatorAddress: () => OPERATOR,
     currentFeeBps: async () => 250,
-    getFavourRecord: vi.fn(async () => chain.favour),
+    getFavourRecord: vi.fn(async () => chain.favour ?? { status: 0 }),
     findPotsEventTx: vi.fn(async () => chain.eventTx),
     verifyPotsReceipt: vi.fn(async () => false),
     serverReleaseFavour: vi.fn(async (id: string, to: string) => {
@@ -132,6 +143,7 @@ beforeEach(() => {
   vi.stubEnv("FAVOUR_RAIL", "v4");
   vi.stubEnv("ADMIN_SECRET", "s3cret-admin");
   tasks.clear();
+  fundingIntents.clear();
   Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0 });
   recordCompletion.mockClear();
 });
@@ -160,6 +172,29 @@ describe("A. routing and switch-over", () => {
     // V2_1 mock record lacks a recipient, so V2_1 returns a payload to the pinned V2_1 address.
     expect(body.rail).toBeUndefined();
     expect(body.payload.transactions[0].to.toLowerCase()).toBe(escrowV2Address().toLowerCase());
+  });
+
+  it("keeps a confirmed FavourPots deposit visible while older intake is selected", async () => {
+    vi.stubEnv("FAVOUR_RAIL", "v2");
+    seed();
+    chain.favour = funded();
+    const response = await get("fav-1");
+    const result = await response.json();
+    expect(result).toMatchObject({ rail: FAVOUR_POTS_VERSION, record: { status: 1 } });
+  });
+
+  it("keeps an issued funding target after intake and configured address change", async () => {
+    seed();
+    const first = await post({ action: "prepare-fund", taskId: "fav-1", poster: POSTER });
+    expect(first.status).toBe(200);
+    const oldAddress = (await first.json()).contract;
+    vi.stubEnv("FAVOUR_RAIL", "v2");
+    vi.stubEnv("NEXT_PUBLIC_FAVOUR_POTS_ADDRESS", "0x" + "99".repeat(20));
+    expect(await (await get("fav-1")).json()).toMatchObject({ rail: 4, address: oldAddress });
+    chain.favour = funded();
+    chain.eventTx = TX;
+    expect(await (await post({ action: "verify-funded", taskId: "fav-1" })).json()).toMatchObject({ funded: true });
+    expect(tasks.get("fav-1")?.escrowV2Address).toBe(oldAddress);
   });
 
   it("an unpinned task already funded on V2_1 before the switch finishes on V2_1", async () => {

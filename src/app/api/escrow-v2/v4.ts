@@ -26,6 +26,7 @@ import {
   withdrawFeesBestEffort,
 } from "@/lib/favour-pots";
 import { escrowV2DeadlineFor, usdToUnits } from "@/lib/escrow-v2";
+import { reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
 import { USDC_ADDRESS } from "@/lib/contracts";
 import { markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
@@ -151,8 +152,9 @@ export async function handleV4(
       if (task.escrowTxHash) return NextResponse.json({ error: "Already funded" }, { status: 409 });
       const releaser = operatorAddress();
       if (!releaser) return NextResponse.json({ error: "Payments are not configured on this server" }, { status: 503 });
-      const existing = await getFavourRecord(id, favourPotsAddress());
-      if (existing && existing.status !== FavourStatus.None) {
+      const existing = await getFavourRecord(id, address);
+      if (!existing) return NextResponse.json({ error: "Could not check escrow contract" }, { status: 503 });
+      if (existing.status !== FavourStatus.None) {
         return NextResponse.json({ error: "Escrow slot already used on-chain" }, { status: 409 });
       }
       const amount = usdToUnits(task.bountyUsdc);
@@ -160,12 +162,19 @@ export async function handleV4(
         return NextResponse.json({ error: "The minimum is 0.10 USDC" }, { status: 400 });
       }
       const deadline = escrowV2DeadlineFor(task.deadline);
-      const feeBps = await currentFeeBps();
+      try {
+        if (!await reserveEscrowFundingTarget(task.id, { address, version: FAVOUR_POTS_VERSION })) {
+          return NextResponse.json({ error: "Funding was already prepared for another contract. Reload before continuing." }, { status: 409 });
+        }
+      } catch {
+        return NextResponse.json({ error: "Could not save funding target" }, { status: 503 });
+      }
+      const feeBps = await currentFeeBps(address);
       trackEvent("favour_pots_prepare_fund", { taskId: task.id, bounty: task.bountyUsdc }).catch(() => {});
       return NextResponse.json({
         rail: FAVOUR_POTS_VERSION,
-        payload: buildFundFavourTx(task.id, amount, deadline, releaser),
-        contract: favourPotsAddress(),
+        payload: buildFundFavourTx(task.id, amount, deadline, releaser, address),
+        contract: address,
         favourId: id,
         amount: amount.toString(),
         deadline: deadline.toString(),
@@ -178,7 +187,7 @@ export async function handleV4(
     case "verify-funded": {
       if (task.escrowTxHash && task.escrowV2Address) return NextResponse.json({ funded: true, already: true });
       if (!id) return NextResponse.json({ funded: false, error: "Poster has no wallet" }, { status: 400 });
-      const rec = await getFavourRecord(id, favourPotsAddress());
+      const rec = await getFavourRecord(id, address);
       const releaser = operatorAddress();
       const ok =
         !!rec &&
@@ -188,13 +197,13 @@ export async function handleV4(
         rec.token.toLowerCase() === USDC_ADDRESS.toLowerCase() &&
         (!releaser || rec.releaser.toLowerCase() === releaser.toLowerCase());
       if (!ok) return NextResponse.json({ funded: false, error: "On-chain state does not match" }, { status: 409 });
-      let confirmed = await findPotsEventTx(EVENT_FAVOUR_FUNDED, id);
-      if (!confirmed && txHash && (await verifyPotsReceipt(txHash, EVENT_FAVOUR_FUNDED, id))) confirmed = txHash;
+      let confirmed = await findPotsEventTx(EVENT_FAVOUR_FUNDED, id, address);
+      if (!confirmed && txHash && (await verifyPotsReceipt(txHash, EVENT_FAVOUR_FUNDED, id, address))) confirmed = txHash;
       if (!confirmed) {
         return NextResponse.json({ funded: false, error: "Could not corroborate the funding transaction yet, try again shortly" }, { status: 409 });
       }
       const updated = await markEscrowV2Funded(task.id, {
-        contractAddress: favourPotsAddress(),
+        contractAddress: address,
         version: FAVOUR_POTS_VERSION,
         fundTxHash: confirmed,
       });

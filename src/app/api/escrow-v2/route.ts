@@ -37,10 +37,14 @@ import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { trackEvent } from "@/lib/track";
 import type { Task } from "@/lib/types";
+import { getEscrowFundingIntent, reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
 import { handleV4, isV4Task, v4State } from "./v4";
 import {
   FAVOUR_POTS_DISCLOSURE,
   FAVOUR_POTS_VERSION,
+  FavourStatus,
+  favourIdFor,
+  getFavourRecord,
   currentFeeBps,
   favourPotsAddress,
   newFundingRailVersion,
@@ -69,14 +73,29 @@ function dark() {
   return NextResponse.json({ error: "not found" }, { status: 404 });
 }
 
-/**
- * Switch-over safety: an unpinned task whose V2_1 funding was signed before new fundings moved to
- * FavourPots (record exists on V2_1, verify not yet stored) must finish on V2_1.
- */
-async function fundedOnV2Before(task: Task): Promise<boolean> {
-  if (task.escrowV2Version != null) return false;
-  const rec = await getEscrowV2Record(task.id, escrowV2Address());
-  return !!rec && rec.status !== EscrowV2Status.None;
+/** Find an issued target or corroborate a historical deposit before using intake defaults. */
+async function fundingTarget(task: Task, action: string): Promise<Task> {
+  if (task.rewardType !== "usdc-v2" || task.escrowTxHash || task.escrowV2Address || task.escrowV2Version != null) return task;
+  const intent = await getEscrowFundingIntent(task.id);
+  if (intent) return { ...task, escrowV2Address: intent.address, escrowV2Version: intent.version };
+  if (!/^0x[0-9a-f]{40}$/i.test(task.poster)) return task;
+  const legacyAddress = escrowV2Address();
+  const potsAddress = favourPotsAddress();
+  const [legacy, pots] = await Promise.all([
+    getEscrowV2Record(task.id, legacyAddress),
+    getFavourRecord(favourIdFor(task.poster as `0x${string}`, task.id), potsAddress),
+  ]);
+  const hasLegacy = legacy && legacy.status !== EscrowV2Status.None;
+  const hasPots = pots && pots.status !== FavourStatus.None;
+  if (hasLegacy && hasPots) throw new Error("Conflicting escrow records");
+  if (action === "prepare-fund" && (!legacy || !pots)) throw new Error("Could not check both escrow contracts");
+  if (hasLegacy) return { ...task, escrowV2Address: legacyAddress, escrowV2Version: ESCROW_V2_VERSION };
+  if (hasPots) return { ...task, escrowV2Address: potsAddress, escrowV2Version: FAVOUR_POTS_VERSION };
+  return task;
+}
+
+function fundingCheckUnavailable() {
+  return NextResponse.json({ error: "Escrow binding could not be confirmed. Try again later." }, { status: 503 });
 }
 
 function pinnedAddress(task: Task): `0x${string}` {
@@ -134,8 +153,12 @@ export async function GET(req: NextRequest) {
       disclosure: ESCROW_V2_FUND_DISCLOSURE,
     });
   }
-  const task = await getTask(appTaskId);
-  if (task && isV4Task(task) && !(await fundedOnV2Before(task))) return v4State(req, task);
+  let task = await getTask(appTaskId);
+  if (task) {
+    try { task = await fundingTarget(task, "read"); }
+    catch { return fundingCheckUnavailable(); }
+  }
+  if (task && isV4Task(task)) return v4State(req, task);
   const address = task ? pinnedAddress(task) : escrowV2Address();
   const record = await getEscrowV2Record(appTaskId, address);
   const nowS = BigInt(Math.floor(Date.now() / 1000));
@@ -181,11 +204,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "action and taskId required" }, { status: 400 });
   }
 
-  const task = await getTask(taskId);
-
-  // FavourPots (rail 4): pinned v4 tasks, and unfunded tasks while new fundings go to v4.
-  // Tasks pinned to V2_1 (version 3) never enter this branch.
-  if (task && isV4Task(task) && !(await fundedOnV2Before(task))) return handleV4(req, action, task, body);
+  let task = await getTask(taskId);
+  if (task && (action === "prepare-fund" || action === "verify-funded")) {
+    try { task = await fundingTarget(task, action); }
+    catch { return fundingCheckUnavailable(); }
+  }
+  if (task && isV4Task(task)) return handleV4(req, action, task, body);
 
   switch (action) {
     // -----------------------------------------------------------------------
@@ -227,21 +251,29 @@ export async function POST(req: NextRequest) {
       // Double-fund fail-closed: the contract reverts TaskAlreadyFunded, but
       // refuse to even build the transaction if the slot is taken on-chain.
       const existing = await getEscrowV2Record(taskId, pinnedAddress(task));
-      if (existing && existing.status !== EscrowV2Status.None) {
+      if (!existing) return fundingCheckUnavailable();
+      if (existing.status !== EscrowV2Status.None) {
         return NextResponse.json({ error: "Escrow slot already used on-chain" }, { status: 409 });
       }
       const amount = usdToUnits(task.bountyUsdc);
       const deadline = escrowV2DeadlineFor(task.deadline);
+      const address = pinnedAddress(task);
+      try {
+        if (!await reserveEscrowFundingTarget(task.id, { address, version: ESCROW_V2_VERSION })) {
+          return NextResponse.json({ error: "Funding was already prepared for another contract. Reload before continuing." }, { status: 409 });
+        }
+      } catch { return fundingCheckUnavailable(); }
       const payload = buildFundTransactions(
         taskId,
         task.claimant as `0x${string}`,
         amount,
-        deadline
+        deadline,
+        address
       );
       trackEvent("escrow_v2_prepare_fund", { taskId, bounty: task.bountyUsdc }).catch(() => {});
       return NextResponse.json({
         payload,
-        contract: escrowV2Address(),
+        contract: address,
         taskIdHash: escrowV2TaskId(taskId),
         recipient: task.claimant,
         amount: amount.toString(),
@@ -261,7 +293,7 @@ export async function POST(req: NextRequest) {
       if (task.escrowTxHash && task.escrowV2Address) {
         return NextResponse.json({ funded: true, already: true });
       }
-      const address = escrowV2Address();
+      const address = pinnedAddress(task);
       // (a) The escrow record: Funded, bound to THIS claimant as recipient,
       //     THIS poster as funder, for exactly the advertised amount. An
       //     accept-swap after fund makes recipient mismatch => fail closed.

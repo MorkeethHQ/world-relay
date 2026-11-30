@@ -12,6 +12,22 @@ import { createHmac } from "node:crypto";
 const chain = vi.hoisted(() => ({
   record: null as null | { funder: string; recipient: string; amount: bigint; deadline: bigint; status: number },
 }));
+const fundingIntents = new Map<string, { address: string; version: number }>();
+vi.mock("@/lib/escrow-funding-intent", () => ({
+  getEscrowFundingIntent: async (id: string) => fundingIntents.get(id) ?? null,
+  reserveEscrowFundingTarget: async (id: string, target: { address: string; version: number }) => {
+    const old = fundingIntents.get(id);
+    if (old) return old.address === target.address && old.version === target.version;
+    fundingIntents.set(id, target);
+    return true;
+  },
+}));
+
+vi.mock("@/lib/favour-pots", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/favour-pots")>(),
+  getFavourRecord: vi.fn(async () => ({ status: 0 })),
+}));
+
 vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/escrow-v2")>();
   return { ...actual, getEscrowV2Record: vi.fn(async () => chain.record) };
@@ -64,6 +80,7 @@ beforeEach(() => {
   vi.stubEnv("ESCROW_V2_ENABLED", "1");
   vi.stubEnv("SESSION_SECRET", "test-secret-not-a-real-one");
   tasks.clear();
+  fundingIntents.clear();
   tasks.set("task-1", { id: "task-1", poster: POSTER, claimant: CLAIMANT, status: "claimed", rewardType: "usdc-v2", bountyUsdc: 5, escrowV2Address: CONTRACT, escrowTxHash: "0x" + "ab".repeat(32) });
   // Funded, past its deadline, so prepare-refund answers with a payload.
   chain.record = { funder: FUNDER, recipient: RECIPIENT, amount: BigInt(5_000_000), deadline: BigInt(1), status: 1 };
