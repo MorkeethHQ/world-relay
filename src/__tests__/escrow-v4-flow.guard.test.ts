@@ -26,6 +26,7 @@ const chain = vi.hoisted(() => ({
   eventTx: null as string | null,
   released: [] as Array<{ id: string; to: string }>,
   withdrawn: 0,
+  existingPotsAddress: null as string | null,
   payout: null as null | { recipient: string; net: bigint; fee: bigint },
 }));
 
@@ -52,8 +53,11 @@ vi.mock("@/lib/favour-pots", async (importOriginal) => {
   return {
     ...actual,
     operatorAddress: () => OPERATOR,
+    favourPotsAddress: () => process.env.NEXT_PUBLIC_FAVOUR_POTS_ADDRESS ?? actual.favourPotsAddress(),
     currentFeeBps: async () => 250,
-    getFavourRecord: vi.fn(async () => chain.favour ?? { status: 0 }),
+    getFavourRecord: vi.fn(async (_id: string, address?: string) =>
+      !chain.existingPotsAddress || chain.existingPotsAddress.toLowerCase() === address?.toLowerCase()
+        ? chain.favour ?? { status: 0 } : { status: 0 }),
     findPotsEventTx: vi.fn(async () => chain.eventTx),
     verifyPotsReceipt: vi.fn(async () => false),
     readFavourPayout: vi.fn(async () => chain.payout),
@@ -146,7 +150,7 @@ beforeEach(() => {
   vi.stubEnv("ADMIN_SECRET", "s3cret-admin");
   tasks.clear();
   fundingIntents.clear();
-  Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0, payout: { recipient: HELPER, net: 97_500n, fee: 2_500n } });
+  Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0, existingPotsAddress: null, payout: { recipient: HELPER, net: 97_500n, fee: 2_500n } });
   recordCompletion.mockClear();
 });
 
@@ -198,6 +202,16 @@ describe("A. routing and switch-over", () => {
     const response = await get("fav-1");
     const result = await response.json();
     expect(result).toMatchObject({ rail: FAVOUR_POTS_VERSION, record: { status: 1 } });
+  });
+
+  it("discovers a confirmed deposit on the original proxy after an address rotation", async () => {
+    const original = favourPotsAddress();
+    seed();
+    chain.favour = funded();
+    chain.existingPotsAddress = original;
+    vi.stubEnv("NEXT_PUBLIC_FAVOUR_POTS_ADDRESS", "0x" + "99".repeat(20));
+    const result = await (await get("fav-1")).json();
+    expect(result).toMatchObject({ address: original, record: { status: 1 } });
   });
 
   it("keeps an issued funding target after intake and configured address change", async () => {

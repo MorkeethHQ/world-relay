@@ -64,7 +64,7 @@ export const ESCROW_V2_VERSION = 3;
  * The deployed, source-verified default. The ONLY place this literal may
  * exist outside its own guard test. Everything else calls escrowV2Address().
  */
-const DEFAULT_ESCROW_V2_ADDRESS =
+export const DEFAULT_ESCROW_V2_ADDRESS =
   "0x61041dfC405D6CeA57653B8E8BCBDA209214682f" as const;
 
 /**

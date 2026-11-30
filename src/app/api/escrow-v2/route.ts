@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   ESCROW_V2_VERSION,
+  DEFAULT_ESCROW_V2_ADDRESS,
   ESCROW_V2_FUND_DISCLOSURE,
   ESCROW_V2_EVENT_FUNDED,
   ESCROW_V2_EVENT_RELEASED,
@@ -38,6 +39,7 @@ import { addNotification } from "@/lib/notifications-store";
 import { trackEvent } from "@/lib/track";
 import type { Task } from "@/lib/types";
 import { getEscrowFundingIntent, reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
+import { ORIGINAL_FAVOUR_POTS_ADDRESS } from "@/lib/favour-pots-v3";
 import { handleV4, isV4Task, v4State } from "./v4";
 import {
   FAVOUR_POTS_DISCLOSURE,
@@ -79,18 +81,27 @@ async function fundingTarget(task: Task, action: string): Promise<Task> {
   const intent = await getEscrowFundingIntent(task.id);
   if (intent) return { ...task, escrowV2Address: intent.address, escrowV2Version: intent.version };
   if (!/^0x[0-9a-f]{40}$/i.test(task.poster)) return task;
-  const legacyAddress = escrowV2Address();
-  const potsAddress = favourPotsAddress();
-  const [legacy, pots] = await Promise.all([
-    getEscrowV2Record(task.id, legacyAddress),
-    getFavourRecord(favourIdFor(task.poster as `0x${string}`, task.id), potsAddress),
+  const unique = (current: `0x${string}`, original: `0x${string}`) =>
+    current.toLowerCase() === original.toLowerCase() ? [current] : [current, original];
+  const potsId = favourIdFor(task.poster as `0x${string}`, task.id);
+  const targets = await Promise.all([
+    ...unique(escrowV2Address(), DEFAULT_ESCROW_V2_ADDRESS).map(async (address) => ({
+      address,
+      version: ESCROW_V2_VERSION,
+      status: (await getEscrowV2Record(task.id, address))?.status,
+    })),
+    ...unique(favourPotsAddress(), ORIGINAL_FAVOUR_POTS_ADDRESS).map(async (address) => ({
+      address,
+      version: FAVOUR_POTS_VERSION,
+      status: (await getFavourRecord(potsId, address))?.status,
+    })),
   ]);
-  const hasLegacy = legacy && legacy.status !== EscrowV2Status.None;
-  const hasPots = pots && pots.status !== FavourStatus.None;
-  if (hasLegacy && hasPots) throw new Error("Conflicting escrow records");
-  if (action === "prepare-fund" && (!legacy || !pots)) throw new Error("Could not check both escrow contracts");
-  if (hasLegacy) return { ...task, escrowV2Address: legacyAddress, escrowV2Version: ESCROW_V2_VERSION };
-  if (hasPots) return { ...task, escrowV2Address: potsAddress, escrowV2Version: FAVOUR_POTS_VERSION };
+  const funded = targets.filter(({ status }) => status != null && status !== 0);
+  if (funded.length > 1) throw new Error("Conflicting escrow records");
+  if (action !== "read" && targets.some(({ status }) => status == null)) {
+    throw new Error("Could not check all known escrow contracts");
+  }
+  if (funded.length) return { ...task, escrowV2Address: funded[0].address, escrowV2Version: funded[0].version };
   return task;
 }
 
