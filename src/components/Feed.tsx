@@ -1278,7 +1278,9 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
   if (view === "project-reviews") {
     // The proof step pushes the same address as a new entry: browser back from it
     // returns to this project with the finding still filled in, not the previous one.
-    return <ProjectReviewCampaign key={`${userId ?? "guest"}:${activeSetup?.kind ?? "legacy"}`} tasks={tasks} completedIds={completedIds} userId={userId} onReauth={onReauth}
+    // Browse owns the signed-out finding until account handoff. Setup still resets on an account change.
+    const projectReviewKey = activeSetup?.kind === "project-review" ? `plan:${userId ?? "guest"}` : "review-browse";
+    return <ProjectReviewCampaign key={projectReviewKey} tasks={tasks} completedIds={completedIds} userId={userId} onReauth={onReauth}
       initialPlanAsk={activeSetup?.kind === "project-review" ? activeSetup.ask : undefined}
       onPlanAskChange={activeSetup?.kind === "project-review" ? updateSetupAsk : undefined}
       onSetup={() => openSetup("project-review")}
