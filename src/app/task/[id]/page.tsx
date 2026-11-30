@@ -1262,9 +1262,15 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
         </p>
       )}
 
+      {released && task.escrowV2PaidUsdc != null && (
+        <p className="font-semibold text-gray-900">
+          Paid to the helper · ${task.escrowV2PaidUsdc.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
+        </p>
+      )}
+
       {task.escrowTxHash && (
         <a
-          href={`${WORLDSCAN_TX}/${task.escrowTxHash}`}
+          href={`${WORLDSCAN_TX}/${task.settlementTx ?? task.escrowTxHash}`}
           target="_blank"
           rel="noopener noreferrer"
           className="text-xs text-gray-400 underline underline-offset-2"
@@ -1780,6 +1786,7 @@ export default function TaskDetailPage() {
   }
 
   // ---- Render ----
+  const paidEscrow = task.rewardType === "usdc-v2" && task.status === "completed" && !!task.settlementTx;
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900 max-w-lg mx-auto">
@@ -1836,7 +1843,9 @@ export default function TaskDetailPage() {
       <div className="px-6 py-4 flex flex-col gap-4">
 
         {/* ===== STATUS HERO ===== */}
-        <div className={`rounded-2xl p-4 border ${
+        {paidEscrow ? (
+          <p className="text-sm text-gray-500 capitalize">Paid · {task.category} · {task.location}</p>
+        ) : <div className={`rounded-2xl p-4 border ${
           task.status === "completed"
             ? "bg-green-500/5 border-green-500/15"
             : task.status === "failed"
@@ -1888,7 +1897,7 @@ export default function TaskDetailPage() {
               Share Verified Completion
             </Button>
           )}
-        </div>
+        </div>}
 
         {/* The access-code badge was removed on 14 Oct 2026: claimCode
             is never sent to a client (lib/task-serializer), so the check
