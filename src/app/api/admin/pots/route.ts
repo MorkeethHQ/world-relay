@@ -68,7 +68,7 @@ const POT_CONTRACTS = "favour:campaign-pot-contracts";
 
 async function potContract(id: bigint, requested: unknown): Promise<`0x${string}` | null> {
   // The four public pots on the original proxy predate qualified references.
-  if (requested == null || requested === "") return id <= 4n ? ORIGINAL_FAVOUR_POTS_ADDRESS : null;
+  if (requested == null || requested === "") return id <= BigInt("4") ? ORIGINAL_FAVOUR_POTS_ADDRESS : null;
   if (!isWallet(requested)) return null;
   const address = requested.toLowerCase() as `0x${string}`;
   if (address === ORIGINAL_FAVOUR_POTS_ADDRESS.toLowerCase()) return ORIGINAL_FAVOUR_POTS_ADDRESS;

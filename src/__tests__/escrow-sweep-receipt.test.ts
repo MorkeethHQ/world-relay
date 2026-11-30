@@ -23,7 +23,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("ESCROW_V2_ENABLED", "1");
   vi.stubEnv("XMTP_WALLET_KEY", `0x${"12".repeat(32)}`);
-  chain.readContract.mockResolvedValue({ status: 1, deadline: 1n });
+  chain.readContract.mockResolvedValue({ status: 1, deadline: BigInt("1") });
   chain.writeContract.mockResolvedValue(hash);
 });
 
@@ -48,8 +48,8 @@ it("returns the original hash only after the matching refund event is confirmed"
 
 it("recovers a confirmed refund receipt when the preceding sweep missed it", async () => {
   const event = { address: escrowV2Address(), topics: [ESCROW_V2_EVENT_REFUNDED, escrowV2TaskId(taskId)], transactionHash: hash };
-  chain.readContract.mockResolvedValueOnce({ status: 3, deadline: 1n });
-  chain.getBlockNumber.mockResolvedValueOnce(10_000n);
+  chain.readContract.mockResolvedValueOnce({ status: 3, deadline: BigInt("1") });
+  chain.getBlockNumber.mockResolvedValueOnce(BigInt("10000"));
   chain.getLogs.mockResolvedValueOnce([event]);
   chain.getTransactionReceipt.mockResolvedValueOnce({ status: "success", logs: [event] });
   expect(await refundExpiredEscrowV2(taskId, escrowV2Address())).toEqual({ txHash: hash });

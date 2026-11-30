@@ -150,7 +150,7 @@ beforeEach(() => {
   vi.stubEnv("ADMIN_SECRET", "s3cret-admin");
   tasks.clear();
   fundingIntents.clear();
-  Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0, existingPotsAddress: null, payout: { recipient: HELPER, net: 97_500n, fee: 2_500n } });
+  Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0, existingPotsAddress: null, payout: { recipient: HELPER, net: BigInt("97500"), fee: BigInt("2500") } });
   recordCompletion.mockClear();
 });
 
@@ -158,8 +158,8 @@ describe("A. routing and switch-over", () => {
   it.each([3, 4])("keeps refunds available on rail %s while new funding is off", async (version) => {
     vi.stubEnv("ESCROW_V2_ENABLED", "");
     seed({ escrowTxHash: TX, escrowV2Version: version, escrowV2Address: version === 4 ? favourPotsAddress() : escrowV2Address() });
-    chain.v2Record = { status: 1, amount: 100_000n, recipient: HELPER, funder: POSTER, deadline: 1n };
-    chain.favour = funded({ deadline: 1n });
+    chain.v2Record = { status: 1, amount: BigInt("100000"), recipient: HELPER, funder: POSTER, deadline: BigInt("1") };
+    chain.favour = funded({ deadline: BigInt("1") });
     expect((await get()).status).toBe(404);
     expect((await post({ action: "prepare-refund", taskId: "fav-1" })).status).toBe(200);
   });
@@ -361,7 +361,7 @@ describe("D. release", () => {
     seed(pinned);
     chain.favour = funded({ status: 2 });
     chain.eventTx = TX;
-    chain.payout = { recipient: POSTER, net: 97_500n, fee: 2_500n };
+    chain.payout = { recipient: POSTER, net: BigInt("97500"), fee: BigInt("2500") };
     expect((await post({ action: "verify-released", taskId: "fav-1" })).status).toBe(409);
     expect(recordCompletion).not.toHaveBeenCalled();
   });

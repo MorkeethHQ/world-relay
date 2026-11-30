@@ -5,14 +5,14 @@ const mocked = vi.hoisted(() => ({
   current: "0x" + "99".repeat(20),
   original: "0x26B4be6eC3Cf71CAA60a7272b9D54dca92D5FA8A",
   read: vi.fn(async () => ({
-    balance: 2_500_000n, cap: 923_076n, totalFunded: 2_500_000n, feeBps: 250, closed: false, frozen: false,
+    balance: BigInt("2500000"), cap: BigInt("923076"), totalFunded: BigInt("2500000"), feeBps: 250, closed: false, frozen: false,
   })),
 }));
 vi.mock("@/lib/favour-pots", async (original) => ({
   ...await original<typeof import("@/lib/favour-pots")>(),
   favourPotsAddress: () => mocked.current,
   getCampaignRecord: mocked.read,
-  feesAccrued: async () => 0n,
+  feesAccrued: async () => BigInt("0"),
   currentFeeBps: async () => 250,
 }));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ ok: true }), getClientIp: () => "127.0.0.1" }));
@@ -26,7 +26,7 @@ it("reads the existing campaign from its original contract even after the config
   vi.stubEnv("ADMIN_SECRET", "local-test");
   const response = await request({ action: "status", campaignId: "1" });
   expect(await response.json()).toMatchObject({ contract: mocked.original, balanceUsd: "2.50" });
-  expect(mocked.read).toHaveBeenCalledWith(1n, mocked.original);
+  expect(mocked.read).toHaveBeenCalledWith(BigInt("1"), mocked.original);
 });
 
 it("targets the same pot contract in the contribution and Permit2 payload", async () => {
