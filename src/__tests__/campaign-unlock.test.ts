@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { Task } from "@/lib/types";
 import type { PayoutResult } from "@/lib/campaign-unlock";
 
+
 // In-memory Redis: enough surface for campaign-unlock (get/set/incr/decr/sadd/srem/smembers/del).
 const mockStore = new Map<string, unknown>();
 const mockSets = new Map<string, Set<string>>();
@@ -98,7 +99,7 @@ function okSender() {
   const calls: Array<{ to: string; amount: number }> = [];
   const sender = async (to: `0x${string}`, amount: number): Promise<PayoutResult> => {
     calls.push({ to, amount });
-    return { hash: `0xtx${calls.length}`, success: true };
+    return { hash: `0xtx${calls.length}`, confirm: async () => true };
   };
   return { sender, calls };
 }
@@ -192,13 +193,13 @@ describe("pot cap", () => {
 });
 
 describe("failure handling", () => {
-  it("a failed send lands in the retry set and the cron settles it without double-reserving", async () => {
+  it("a sender response with unknown status is held and the cron does not resend", async () => {
     let fail = true;
     const calls: string[] = [];
     const flaky = async (to: `0x${string}`): Promise<PayoutResult | null> => {
       if (fail) return null;
       calls.push(to);
-      return { hash: "0xretry", success: true };
+      return { hash: "0xretry", confirm: async () => true };
     };
     for (let i = 0; i < UNLOCK.unlockThreshold; i++) {
       await recordCampaignCompletion(cleanTask(), flaky);
@@ -208,20 +209,21 @@ describe("failure handling", () => {
 
     fail = false;
     const result = await retryPendingUnlocks(flaky);
-    expect(result.settled).toBe(1);
+    expect(result.settled).toBe(0);
     p = await getUnlockProgress(CAMPAIGN_ID, WALLET);
-    expect(p!.paid).toBe(true);
-    expect(p!.payTx).toBe("0xretry");
+    expect(p!.paid).toBe(false);
+    expect(p!.payTx).toBeNull();
+    expect(calls).toEqual([]);
     // The reservation from the failed attempt was reused, not doubled.
     expect(Number(mockStore.get(`unlock:${CAMPAIGN_ID}:paidCount`))).toBe(1);
   });
 
-  it("a reverted transfer is retried and never reported paid", async () => {
+  it("a reverted transfer is held and never reported paid", async () => {
     let revert = true;
     let n = 0;
     const sender = async (): Promise<PayoutResult> => {
       n++;
-      return { hash: `0xrv${n}`, success: !revert };
+      return { hash: `0xrv${n}`, confirm: async () => !revert };
     };
     for (let i = 0; i < UNLOCK.unlockThreshold; i++) {
       await recordCampaignCompletion(cleanTask(), sender);

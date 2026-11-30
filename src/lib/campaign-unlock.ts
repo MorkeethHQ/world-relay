@@ -13,8 +13,8 @@ import { trackEvent } from "./track";
 //   claimant + threshold of counted completions. Flags and non-Orb never count.
 // - Paid means settled: the payout tx hash is persisted BEFORE awaiting the
 //   receipt (a timeout must not lose a broadcast tx), and `paid` flips true only
-//   on a confirmed success receipt. Reverted transfers are retried, never
-//   reported as paid.
+//   on a confirmed success receipt. A hashless or reverted attempt is held
+//   for reconciliation, with its original identity intact.
 // - The pot is a HARD cap enforced by slot reservation BEFORE the transfer is
 //   sent, so concurrent unlocks cannot overdraw it.
 //
@@ -22,7 +22,8 @@ import { trackEvent } from "./track";
 //   unlock:{campaignId}:progress:{wallet}  counted clean completions (capped)
 //   unlock:{campaignId}:state:{wallet}     {reserved, payTx, paid}
 //   unlock:{campaignId}:paidCount          reserved slots (pot accounting)
-//   unlock:retry                           set of "{campaignId}|{wallet}" needing retry
+//   unlock:{campaignId}:attempt:{wallet}  durable, unique broadcast reservation and hash
+//   unlock:retry                           set of "{campaignId}|{wallet}" needing reconciliation
 
 export type UnlockState = {
   reserved: boolean;
@@ -30,9 +31,19 @@ export type UnlockState = {
   paid: boolean;
 };
 
-export type PayoutResult = { hash: string; success: boolean };
-// Injectable for tests; the default sends real USDC from the relayer wallet.
+export type PayoutResult = { hash: string; confirm: () => Promise<boolean> };
 export type PayoutSender = (recipient: `0x${string}`, amountUsdc: number) => Promise<PayoutResult | null>;
+
+type PayoutAttempt = {
+  campaignId: string;
+  recipient: string;
+  sender: string | null;
+  token: string;
+  chainId: number;
+  amountUnits: string;
+  createdAt: string;
+  hash: string | null;
+};
 
 const USDC_TRANSFER_ABI = [{
   name: "transfer",
@@ -42,17 +53,24 @@ const USDC_TRANSFER_ABI = [{
   outputs: [{ name: "", type: "bool" }],
 }] as const;
 
-async function defaultSendPayout(recipient: `0x${string}`, amountUsdc: number): Promise<PayoutResult | null> {
-  const clients = getPayoutClients();
-  if (!clients) return null;
+async function defaultSendPayout(
+  clients: NonNullable<ReturnType<typeof getPayoutClients>>,
+  recipient: `0x${string}`,
+  amountUsdc: number,
+): Promise<PayoutResult> {
   const hash = await clients.wallet.client.writeContract({
     address: USDC_ADDRESS,
     abi: USDC_TRANSFER_ABI,
     functionName: "transfer",
     args: [recipient, parseUnits(amountUsdc.toString(), 6)],
   });
-  const receipt = await clients.pub.waitForTransactionReceipt({ hash });
-  return { hash, success: receipt.status === "success" };
+  return {
+    hash,
+    confirm: async () => {
+      const receipt = await clients.pub.waitForTransactionReceipt({ hash });
+      return receipt.transactionHash === hash && receipt.status === "success";
+    },
+  };
 }
 
 async function resolveTxOnChain(hash: string): Promise<"success" | "reverted" | "unknown"> {
@@ -60,6 +78,7 @@ async function resolveTxOnChain(hash: string): Promise<"success" | "reverted" | 
   if (!clients) return "unknown";
   try {
     const rcpt = await clients.pub.getTransactionReceipt({ hash: hash as `0x${string}` });
+    if (rcpt.transactionHash !== hash) return "unknown";
     return rcpt.status === "success" ? "success" : "reverted";
   } catch {
     return "unknown";
@@ -90,8 +109,9 @@ async function loadState(campaignId: string, wallet: string): Promise<UnlockStat
 
 async function saveState(campaignId: string, wallet: string, state: UnlockState): Promise<void> {
   const redis = getRedis();
-  if (!redis) return;
-  await redis.set(stateKey(campaignId, wallet), JSON.stringify(state));
+  if (!redis || !await redis.set(stateKey(campaignId, wallet), JSON.stringify(state))) {
+    throw new Error("Unlock state could not be saved");
+  }
 }
 
 export async function getUnlockProgress(campaignId: string, wallet: string): Promise<{
@@ -125,7 +145,7 @@ export async function getUnlockProgress(campaignId: string, wallet: string): Pro
 // payout if the threshold is reached. Never throws to the caller.
 export async function recordCampaignCompletion(
   task: Task,
-  sendPayout: PayoutSender = defaultSendPayout
+  sendPayout?: PayoutSender
 ): Promise<{ counted: boolean; unlockTx: string | null }> {
   const none = { counted: false, unlockTx: null };
   const campaignId = task.campaignId;
@@ -157,88 +177,86 @@ export async function recordCampaignCompletion(
   return { counted: progress > current, unlockTx };
 }
 
-// Idempotent, pot-capped payout. Reservation before send; payTx persisted before
-// the receipt await; paid only on confirmed success.
+// A durable SET NX owns the only broadcast. An expired process or lost reply
+// cannot make another worker the sender. The retry job only reconciles an
+// existing attempt when its exact transaction hash is available.
 export async function tryUnlockPayout(
   campaignId: string,
   wallet: string,
-  sendPayout: PayoutSender = defaultSendPayout
+  sendPayout?: PayoutSender
 ): Promise<string | null> {
   const campaign = getCampaign(campaignId);
-  if (!campaign?.unlock) return null;
   const redis = getRedis();
-  if (!redis) return null;
+  if (!campaign?.unlock || !redis || !/^0x[0-9a-f]{40}$/i.test(wallet)) return null;
 
-  const lockKey = `unlock:${campaignId}:lock:${wallet.toLowerCase()}`;
-  const acquired = await redis.set(lockKey, "1", { nx: true, px: 60_000 });
-  if (!acquired) return null;
+  const recipient = wallet.toLowerCase() as `0x${string}`;
+  const amount = campaign.unlock.unlockAmount;
+  const key = `unlock:${campaignId}:attempt:${recipient}`;
+  const retry = `${campaignId}|${recipient}`;
+  const settle = async (hash: string) => {
+    await saveState(campaignId, recipient, { reserved: true, paid: true, payTx: hash });
+    await redis.srem("unlock:retry", retry);
+    return hash;
+  };
 
   try {
-    const state = await loadState(campaignId, wallet);
-    if (state.paid) return state.payTx;
-
-    // Double-pay guard: resolve any previously broadcast tx before sending again.
-    if (state.payTx) {
-      const status = await resolveTxOnChain(state.payTx);
-      if (status === "success") {
-        await saveState(campaignId, wallet, { ...state, paid: true });
-        await redis.srem("unlock:retry", `${campaignId}|${wallet}`);
-        return state.payTx;
-      }
-      if (status === "unknown") {
-        // May still mine. Back off; the retry set resolves it later.
-        await redis.sadd("unlock:retry", `${campaignId}|${wallet}`);
-        return null;
-      }
-      // reverted: safe to re-send below (slot stays reserved).
+    const state = await loadState(campaignId, recipient);
+    if (state.paid) {
+      await redis.srem("unlock:retry", retry);
+      return state.payTx;
     }
 
-    // Pot accounting: reserve a slot BEFORE sending so concurrent unlocks can't
-    // overdraw. A reservation survives retries and is only made once per wallet.
-    if (!state.reserved) {
-      const reservedCount = await redis.incr(paidCountKey(campaignId));
-      if (reservedCount * campaign.unlock.unlockAmount > campaign.unlock.pot) {
-        await redis.decr(paidCountKey(campaignId));
-        console.error(`[Unlock] Pot exhausted for ${campaignId}; ${wallet} qualified but no funds left`);
-        return null;
-      }
-      state.reserved = true;
-      await saveState(campaignId, wallet, state);
+    const raw = await redis.get<PayoutAttempt | string>(key);
+    const existing = typeof raw === "string" ? JSON.parse(raw) as PayoutAttempt : raw;
+    const knownHash = existing?.hash ?? state.payTx;
+    if (knownHash) {
+      return await resolveTxOnChain(knownHash) === "success" ? await settle(knownHash) : null;
     }
+    // An older reserved row with no hash may have been broadcast before this version.
+    if (existing || state.reserved) return null;
 
-    let result: PayoutResult | null = null;
-    try {
-      result = await sendPayout(wallet as `0x${string}`, campaign.unlock.unlockAmount);
-    } catch (err) {
-      console.error(`[Unlock] Payout send failed for ${campaignId}/${wallet}:`, err);
-    }
-    if (!result) {
-      await redis.sadd("unlock:retry", `${campaignId}|${wallet}`);
+    const clients = sendPayout ? null : getPayoutClients();
+    const submit = sendPayout ?? (clients && ((to, usd) => defaultSendPayout(clients, to, usd)));
+    if (!submit) {
+      await redis.sadd("unlock:retry", retry);
       return null;
     }
 
-    // Persist the hash regardless of receipt outcome (a lost hash risks double-pay).
-    state.payTx = result.hash;
-    state.paid = result.success;
-    await saveState(campaignId, wallet, state);
-    if (!result.success) {
-      console.error(`[Unlock] Payout tx ${result.hash} reverted for ${campaignId}/${wallet}`);
-      await redis.sadd("unlock:retry", `${campaignId}|${wallet}`);
+    const attempt: PayoutAttempt = {
+      campaignId, recipient, sender: clients?.wallet.account.address ?? null,
+      token: USDC_ADDRESS, chainId: 480, amountUnits: parseUnits(amount.toString(), 6).toString(),
+      createdAt: new Date().toISOString(), hash: null,
+    };
+    await redis.sadd("unlock:retry", retry);
+    if (!await redis.set(key, JSON.stringify(attempt), { nx: true })) return null;
+
+    const reservedCount = await redis.incr(paidCountKey(campaignId));
+    if (reservedCount * amount > campaign.unlock.pot) {
+      await redis.decr(paidCountKey(campaignId));
+      await redis.srem("unlock:retry", retry);
+      // The reservation owner has not attempted a broadcast.
+      await redis.del(key);
       return null;
     }
-    await redis.srem("unlock:retry", `${campaignId}|${wallet}`);
-    trackEvent("unlock_paid", { campaignId, amount: campaign.unlock.unlockAmount }).catch(() => {});
-    console.log(`[Unlock] ${wallet} unlocked $${campaign.unlock.unlockAmount} from ${campaignId}: ${result.hash}`);
-    return result.hash;
-  } finally {
-    await redis.del(lockKey);
+    await saveState(campaignId, recipient, { reserved: true, paid: false, payTx: null });
+
+    const result = await submit(recipient, amount);
+    if (!result) return null;
+    if (!await redis.set(key, JSON.stringify({ ...attempt, hash: result.hash }))) return null;
+    if (!await result.confirm()) return null;
+
+    const paid = await settle(result.hash);
+    trackEvent("unlock_paid", { campaignId, amount }).catch(() => {});
+    return paid;
+  } catch (err) {
+    console.error(`[Unlock] Payout requires reconciliation for ${campaignId}`, err);
+    return null;
   }
 }
 
-// Drained by the reconcile-settlements cron: finishes unlocks whose payout
-// broadcast was lost, reverted, or never sent.
+// The cron reconciles prior broadcasts. A durable hashless attempt is held.
 export async function retryPendingUnlocks(
-  sendPayout: PayoutSender = defaultSendPayout
+  sendPayout?: PayoutSender
 ): Promise<{ retried: number; settled: number }> {
   const redis = getRedis();
   if (!redis) return { retried: 0, settled: 0 };
