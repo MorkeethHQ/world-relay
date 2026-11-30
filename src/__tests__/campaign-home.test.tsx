@@ -11,11 +11,13 @@ function render(value: WelcomeView | null) {
   return renderToStaticMarkup(<CampaignStageCards stage={pickCampaignStage({ welcome: value, company: null })} welcome={value} welcomeLoading={false} signedIn={false} campaigns={CAMPAIGNS} onOpenCampaign={noop} onOpenWelcome={noop} onOpenCompany={noop} onForCompanies={noop} onOpenDemo={noop} />).replaceAll("<!-- -->", "");
 }
 describe("campaign home with the production zero-step Welcome response", () => {
-  it("keeps the real Welcome hero, reward and image when there are no steps", () => {
+  it("keeps the approved Welcome hero, image and available action when there are no steps", () => {
     const html = render(welcome);
     expect(html).toContain("Your First Favours");
     expect(html).toContain("welcome-hero");
-    expect(html).toContain("Up to 10 points per accepted favour");
+    expect(html).toContain("Explore campaign");
+    expect(html).not.toContain('disabled=""');
+    expect(html).not.toContain("Up to 10 points per accepted favour");
     expect(html).toContain("/campaign-friends.jpg");
     expect(html).not.toContain("0 small favours");
   });
