@@ -75,6 +75,7 @@ function fullTask(): Task {
     settlementTx: "0x" + "4".repeat(64),
     escrowV2Address: "0xcccccccccccccccccccccccccccccccccccccccc",
     escrowV2Version: 2,
+    escrowV2PaidUsdc: 2.925,
     escrowV2RefundTx: "0x" + "5".repeat(64),
     maxCompletions: 1,
     completionCount: 1,
@@ -115,6 +116,14 @@ describe("toApiTask sends the allow list and nothing else", () => {
     for (const k of PRIVATE_TASK_KEYS) expect(out, k).not.toHaveProperty(k);
     expect(JSON.stringify(out)).not.toContain("SECRET-CODE");
     expect(JSON.stringify(out)).not.toContain("secret-path");
+  });
+
+  it("keeps the exact payout amount off both single-task and list serialization", () => {
+    const task = fullTask();
+    for (const viewer of [null, task.poster, task.claimant]) {
+      expect(toApiTask(task, viewer)).not.toHaveProperty("escrowV2PaidUsdc");
+      expect(toApiTasks([task], viewer)[0]).not.toHaveProperty("escrowV2PaidUsdc");
+    }
   });
 
   it("keeps the fields the app reads", () => {

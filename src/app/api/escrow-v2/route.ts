@@ -185,7 +185,9 @@ export async function GET(req: NextRequest) {
   const address = task ? pinnedAddress(task) : escrowV2Address();
   const record = await getEscrowV2Record(appTaskId, address);
   const nowS = BigInt(Math.floor(Date.now() / 1000));
+  const isTaskParty = isParty(req, task?.poster, task?.claimant);
   return NextResponse.json({
+    ...(isTaskParty && task?.settlementTx && record?.status === EscrowV2Status.Released && task.escrowV2PaidUsdc != null ? { paidUsdc: task.escrowV2PaidUsdc } : {}),
     address,
     taskId: escrowV2TaskId(appTaskId),
     disclosure: ESCROW_V2_FUND_DISCLOSURE,
@@ -198,7 +200,7 @@ export async function GET(req: NextRequest) {
       status: record.status,
       refundable: record.status === EscrowV2Status.Funded && nowS > record.deadline,
     },
-  });
+  }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
 }
 
 export async function POST(req: NextRequest) {

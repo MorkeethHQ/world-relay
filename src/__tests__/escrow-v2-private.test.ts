@@ -167,3 +167,16 @@ describe("an error names nobody", () => {
     }
   });
 });
+
+it("shows the confirmed receipt amount only to the poster and helper and never caches it", async () => {
+  Object.assign(tasks.get("task-1")!, { settlementTx: "confirmed", escrowV2PaidUsdc: 4.875 });
+  chain.record!.status = 2;
+  for (const wallet of [POSTER, CLAIMANT]) {
+    const response = await GET(getReq("task-1", cookieFor(wallet)));
+    expect((await response.json()).paidUsdc).toBe(4.875);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+  }
+  for (const cookie of [null, cookieFor(STRANGER)]) {
+    expect(await (await GET(getReq("task-1", cookie))).json()).not.toHaveProperty("paidUsdc");
+  }
+});

@@ -996,6 +996,7 @@ type EscrowV2ChainState = {
   rail?: number; // 4 = FavourPots (helper chosen at release, fee at payout); absent/3 = V2_1
   feeLine?: string;
   feeBps?: number;
+  paidUsdc?: number;
   netToHelper?: string; // USDC units, 6 decimals
   record: {
     funder: string;
@@ -1262,9 +1263,9 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
         </p>
       )}
 
-      {released && task.escrowV2PaidUsdc != null && (
+      {released && chain?.paidUsdc != null && (
         <p className="font-semibold text-gray-900">
-          Paid to the helper · ${task.escrowV2PaidUsdc.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
+          Paid to the helper · ${chain.paidUsdc.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}
         </p>
       )}
 

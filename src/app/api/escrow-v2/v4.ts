@@ -116,6 +116,7 @@ export async function v4State(req: NextRequest, task: Task) {
   const party = !!me && [task.poster, task.claimant].some((w) => typeof w === "string" && w.toLowerCase() === me);
   return NextResponse.json({
     rail: FAVOUR_POTS_VERSION,
+    ...(party && task.settlementTx && rec?.status === FavourStatus.Released && task.escrowV2PaidUsdc != null ? { paidUsdc: task.escrowV2PaidUsdc } : {}),
     address,
     favourId: id,
     disclosure: FAVOUR_POTS_DISCLOSURE,
@@ -132,7 +133,7 @@ export async function v4State(req: NextRequest, task: Task) {
             refundable: rec.status === FavourStatus.Funded && nowS > rec.deadline,
           }
         : null,
-  });
+  }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
 }
 
 export async function handleV4(

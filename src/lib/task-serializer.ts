@@ -62,7 +62,6 @@ export const PUBLIC_TASK_KEYS = [
   "requiresClaim",
   "pendingRelease",
   "settlementTx",
-  "escrowV2PaidUsdc",
   "escrowV2Address",
   "escrowV2Version",
   "escrowV2RefundTx",
@@ -72,7 +71,7 @@ export const PUBLIC_TASK_KEYS = [
   "welcomeSourceId",
 ] as const satisfies readonly (keyof Task)[];
 
-// Never sent to a client. claimCode is the lock; callbackUrl is the poster's
+// Excluded from general task serialization. claimCode is the lock; callbackUrl is the poster's
 // private endpoint; the hidden markers are the operator's; welcomeFor is the
 // owner's wallet on a private instance; welcomeReviewNote reaches its owner
 // through GET /api/welcome; proofSubmissionId is an internal id.
@@ -84,6 +83,7 @@ export const PRIVATE_TASK_KEYS = [
   "welcomeFor",
   "welcomeReviewNote",
   "proofSubmissionId",
+  "escrowV2PaidUsdc",
 ] as const satisfies readonly (keyof Task)[];
 
 export type PublicTaskKey = (typeof PUBLIC_TASK_KEYS)[number];
