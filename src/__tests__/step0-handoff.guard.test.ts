@@ -9,6 +9,8 @@ import { join } from "path";
 // all set" and a "See open favours" button, with no mission queued. Source guards,
 // because the suite has no React renderer; the proof is the production walk.
 const onboarding = readFileSync(join(__dirname, "../components/Onboarding.tsx"), "utf8");
+// The demo brand moved from Onboarding to the board in 9dd3ef7 (campaign-first).
+const feed = readFileSync(join(__dirname, "../components/Feed.tsx"), "utf8");
 
 describe("the tour ends on the mission, not on the board", () => {
   it("the last tour screen's main button is the mission when there is one", () => {
@@ -42,6 +44,6 @@ describe("every step-0 way in reports which one it was", () => {
     expect(fnBody("startWelcome")).toMatch(/localStorage\.setItem\(PENDING_WELCOME_KEY/);
   });
   it("the demo brand, counted when it opens", () => {
-    expect(onboarding).toMatch(/trackFunnelEvent\("demo_brand_tapped"\)/);
+    expect(feed).toMatch(/onOpenDemo=\{\(\) => \{ hapticTap\(\); trackFunnelEvent\("demo_brand_tapped"\)/);
   });
 });

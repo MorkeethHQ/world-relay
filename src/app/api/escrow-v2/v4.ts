@@ -90,7 +90,7 @@ async function bookRelease(task: Task, txHash: string) {
     }).catch(console.error);
   }
   // Fees reach Oscar's fee address only when withdrawn; do it right after each payout.
-  withdrawFeesBestEffort().catch(() => {});
+  withdrawFeesBestEffort(addressFor(task)).catch(() => {});
   trackEvent("favour_pots_released", { taskId: task.id, bounty: task.bountyUsdc }).catch(() => {});
   return updated;
 }
@@ -240,7 +240,7 @@ export async function handleV4(
       if (!rec || rec.status !== FavourStatus.Funded) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
-      const hash = await serverReleaseFavour(id, task.claimant);
+      const hash = await serverReleaseFavour(id, task.claimant, address);
       const updated = await bookRelease(task, hash);
       return NextResponse.json({ released: !!updated, txHash: hash });
     }
@@ -312,11 +312,12 @@ export async function handleV4(
 /** Cron sweep for a pinned version-4 task: refunds to the funder after the deadline. */
 export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | null> {
   const id = idFor(task);
-  if (!id || task.escrowV2Version !== FAVOUR_POTS_VERSION) return null;
-  const rec = await getFavourRecord(id, addressFor(task));
+  if (!id || task.escrowV2Version !== FAVOUR_POTS_VERSION || !isWallet(task.escrowV2Address)) return null;
+  const address = task.escrowV2Address;
+  const rec = await getFavourRecord(id, address);
   if (!rec || rec.status !== FavourStatus.Funded) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
-  const txHash = await serverRefundFavour(id);
+  const txHash = await serverRefundFavour(id, address);
   await markEscrowV2Refunded(task.id, txHash).catch(console.error);
   return { txHash };
 }

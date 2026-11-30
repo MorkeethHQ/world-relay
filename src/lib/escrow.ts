@@ -555,8 +555,8 @@ export async function refundEscrow(onChainId: number): Promise<string | null> {
       args: [BigInt(onChainId)],
     });
 
-    await pub.waitForTransactionReceipt({ hash });
-    return hash;
+    const receipt = await pub.waitForTransactionReceipt({ hash });
+    return receipt.status === "success" ? hash : null;
   } catch (err) {
     console.error(`[Escrow] Failed to refund task ${onChainId}:`, err);
     return null;

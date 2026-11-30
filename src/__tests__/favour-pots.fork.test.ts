@@ -108,7 +108,7 @@ describe.skipIf(!RPC)("FavourPots on a World Chain fork (real USDC, Permit2, dep
     await lib.withdrawFeesBestEffort(); // clear fees from earlier steps so the delta is this payout's
     const h0 = await bal(HELPER);
     const f0 = await bal(FEE_TO);
-    await lib.serverReleaseFavour(id, HELPER);
+    await lib.serverReleaseFavour(id, HELPER, POTS);
     expect((await bal(HELPER)) - h0).toBe(BigInt(97_500));
     await lib.withdrawFeesBestEffort();
     expect((await bal(FEE_TO)) - f0).toBe(BigInt(2_500));
@@ -135,7 +135,7 @@ describe.skipIf(!RPC)("FavourPots on a World Chain fork (real USDC, Permit2, dep
     await test.increaseTime({ seconds: 200 });
     await test.mine({ blocks: 1 });
     const p0 = await bal(POSTER);
-    await lib.serverRefundFavour(id);
+    await lib.serverRefundFavour(id, POTS);
     expect((await bal(POSTER)) - p0).toBe(BigInt(100_000));
     expect((await lib.getFavourRecord(id))!.status).toBe(lib.FavourStatus.Refunded);
   }, 120_000);

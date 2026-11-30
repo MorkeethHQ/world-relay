@@ -129,6 +129,7 @@ const funded = (over: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   vi.unstubAllEnvs();
   vi.stubEnv("ESCROW_V2_ENABLED", "1");
+  vi.stubEnv("FAVOUR_RAIL", "v4");
   vi.stubEnv("ADMIN_SECRET", "s3cret-admin");
   tasks.clear();
   Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0 });
@@ -294,6 +295,35 @@ describe("D. release", () => {
     expect(body.released).toBe(true);
     expect(tasks.get("fav-1")!.status).toBe("completed");
     expect(chain.withdrawn).toBe(1);
+  });
+});
+
+describe("Existing funded escrows during a deployment", () => {
+  const storedContract = "0x1111111111111111111111111111111111111111";
+  const pinnedTask = { status: "claimed", claimant: HELPER, escrowTxHash: TX,
+    escrowV2Address: storedContract, escrowV2Version: FAVOUR_POTS_VERSION };
+
+  it("requires an explicit rail choice to start new FavourPots funding", async () => {
+    vi.stubEnv("FAVOUR_RAIL", undefined);
+    const info = await (await get()).json();
+    expect(info.rail).toBeUndefined();
+    expect(info.contract).toBe(escrowV2Address());
+  });
+
+  it("keeps the stored contract for both operator release and refund with older intake selected", async () => {
+    vi.stubEnv("FAVOUR_RAIL", "v2");
+    const pots = await import("@/lib/favour-pots");
+    const { refundExpiredV4 } = await import("@/app/api/escrow-v2/v4");
+    seed(pinnedTask);
+    chain.favour = funded({ deadline: BigInt(Math.floor(Date.now() / 1000) - 10) });
+    const payout = await post({ action: "review-release", taskId: "fav-1", secret: "s3cret-admin" });
+    expect(payout.status).toBe(200);
+    expect(pots.serverReleaseFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), HELPER, storedContract);
+    expect(pots.withdrawFeesBestEffort).toHaveBeenLastCalledWith(storedContract);
+    seed(pinnedTask);
+    const task = tasks.get("fav-1")! as unknown as import("@/lib/types").Task;
+    expect(await refundExpiredV4(task)).not.toBeNull();
+    expect(pots.serverRefundFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), storedContract);
   });
 });
 

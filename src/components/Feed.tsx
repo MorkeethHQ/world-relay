@@ -1357,7 +1357,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
           onOpenWelcome={() => { if (!welcome) return; hapticTap(); window.history.replaceState(null, "", "/?campaign=welcome"); setWelcomeError(null); setView("welcome"); }}
           onOpenCompany={(id) => { hapticTap(); window.history.replaceState(null, "", `/?campaign=${encodeURIComponent(id)}`); setCompanyCampaignId(id); setView("company"); }}
           onForCompanies={() => { hapticTap(); setView("companies"); }}
-          onOpenDemo={() => { hapticTap(); window.history.replaceState(null, "", "/?campaign=token-plan"); setView("demo"); }}
+          onOpenDemo={() => { hapticTap(); trackFunnelEvent("demo_brand_tapped"); window.history.replaceState(null, "", "/?campaign=token-plan"); setView("demo"); }}
         />
       )}
 

@@ -8,6 +8,7 @@ import { broadcastEvent } from "@/lib/sse";
 import { createEscrowTaskWithKey, isEscrowTaskFunded } from "@/lib/escrow";
 import { getRedis } from "@/lib/redis";
 import { checkAgentAuth } from "@/lib/api-keys";
+import { getAuthedAddress } from "@/lib/session";
 import { toApiTask, isHiddenTask, isRetiredBetOffer } from "@/lib/task-serializer";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
 import { sanitizeInput } from "@/lib/sanitize";
@@ -18,31 +19,14 @@ function getAgentWalletKey(agentId: string): string | null {
   return process.env[envKey] || null;
 }
 
-function isInAppRequest(req: NextRequest): boolean {
-  const host = req.headers.get("host") || "";
-  if (!host) return false;
-  const origin = req.headers.get("origin") || "";
-  if (origin) {
-    try {
-      return new URL(origin).host === host;
-    } catch {
-      return false;
-    }
-  }
-  const referer = req.headers.get("referer") || "";
-  if (referer) {
-    try {
-      return new URL(referer).host === host;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+// Only a verified session or agent API key authenticates a listing.
+function hasAppSession(req: NextRequest): boolean {
+  return getAuthedAddress(req, Date.now()) !== null;
 }
 
 export async function GET(req: NextRequest) {
   const auth = await checkAgentAuth(req);
-  if (!isInAppRequest(req) && !auth.authenticated) {
+  if (!hasAppSession(req) && !auth.authenticated) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

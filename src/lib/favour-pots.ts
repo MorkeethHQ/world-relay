@@ -57,11 +57,11 @@ export function favourPotsAddress(): `0x${string}` {
 }
 
 /**
- * New fundings go to FavourPots unless FAVOUR_RAIL=v2 (the one-line rollback to V2_1).
+ * New FavourPots funding requires an explicit FAVOUR_RAIL selection. Default to V2_1.
  * Existing tasks never consult this: they follow their pinned version.
  */
 export function newFundingRailVersion(): 3 | 4 {
-  return process.env.FAVOUR_RAIL === "v2" ? 3 : 4;
+  return process.env.FAVOUR_RAIL === "v4" ? 4 : 3;
 }
 
 export const FAVOUR_POTS_DISCLOSURE =
@@ -167,10 +167,10 @@ function walletClient() {
   return createWalletClient({ account, chain: worldchain, transport: http(favourRpcUrl()) });
 }
 
-async function writeAndWait(functionName: string, args: readonly unknown[]): Promise<`0x${string}`> {
+async function writeAndWait(functionName: string, args: readonly unknown[], address = favourPotsAddress()): Promise<`0x${string}`> {
   const wc = walletClient();
   const hash = await wc.writeContract({
-    address: favourPotsAddress(),
+    address,
     abi: FAVOUR_POTS_ABI,
     // viem's generic typing on a large `as const` ABI is not worth fighting here; the ABI itself
     // constrains the call at runtime and the fork tests exercise every path.
@@ -395,20 +395,20 @@ export async function serverPayFromPot(
 }
 
 /** Server releases a single favour as the releaser the funder named at fund time. */
-export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${string}`): Promise<string> {
-  return writeAndWait("releaseFavour", [id, recipient]);
+export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${string}`, address: `0x${string}`): Promise<string> {
+  return writeAndWait("releaseFavour", [id, recipient], address);
 }
 
 /** After the deadline anyone may refund; the money always goes to the funder. */
-export async function serverRefundFavour(id: `0x${string}`): Promise<string> {
-  return writeAndWait("refundFavour", [id]);
+export async function serverRefundFavour(id: `0x${string}`, address: `0x${string}`): Promise<string> {
+  return writeAndWait("refundFavour", [id], address);
 }
 
 /** Sends accrued fees to the fee address stored on the contract. Best effort; returns null if none. */
-export async function withdrawFeesBestEffort(): Promise<string | null> {
+export async function withdrawFeesBestEffort(address = favourPotsAddress()): Promise<string | null> {
   try {
-    if ((await feesAccrued()) === BigInt(0)) return null;
-    return await writeAndWait("withdrawFees", [USDC_ADDRESS]);
+    if ((await feesAccrued(address)) === BigInt(0)) return null;
+    return await writeAndWait("withdrawFees", [USDC_ADDRESS], address);
   } catch (e) {
     console.error("withdrawFees failed", e);
     return null;

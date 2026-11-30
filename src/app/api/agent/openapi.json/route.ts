@@ -302,7 +302,7 @@ const spec = {
         operationId: "listTasks",
         summary: "List tasks",
         description:
-          "Retrieve a paginated list of tasks. Supports filtering by status and agent_id. Accessible with an API key or from same-origin browser requests.",
+          "Retrieve a paginated list of tasks. Supports filtering by status and agent_id. Accessible with an API key or a signed-in FAVOUR session.",
         tags: ["Tasks"],
         security: [{ RelayApiKey: [] }, {}],
         parameters: [
@@ -376,7 +376,7 @@ const spec = {
             },
           },
           "401": {
-            description: "Unauthorized (not same-origin and no valid API key)",
+            description: "Unauthorized (no valid API key and no signed-in session)",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/Error" },

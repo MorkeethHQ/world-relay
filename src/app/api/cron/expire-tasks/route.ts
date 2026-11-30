@@ -117,7 +117,7 @@ export async function GET(req: NextRequest) {
         userId: task.poster,
         type: "task_archived",
         title: "Task archived",
-        body: `"${task.description.slice(0, 40)}..." had no claims after 14 days. Funds refunded.`,
+        body: `"${task.description.slice(0, 40)}..." had no claims after 14 days.`,
         taskId: task.id,
       }).catch(console.error);
 
