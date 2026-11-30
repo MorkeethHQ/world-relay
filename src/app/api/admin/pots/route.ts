@@ -18,7 +18,8 @@ import {
   splitFee,
   withdrawFeesBestEffort,
 } from "@/lib/favour-pots";
-import { FAVOUR_POTS_SETTINGS } from "@/lib/favour-pots-v3";
+import { FAVOUR_POTS_SETTINGS, ORIGINAL_FAVOUR_POTS_ADDRESS } from "@/lib/favour-pots-v3";
+import { getRedis } from "@/lib/redis";
 import { trackEvent } from "@/lib/track";
 
 /**
@@ -63,6 +64,23 @@ function campaignIdOf(v: unknown): bigint | null {
   }
 }
 
+const POT_CONTRACTS = "favour:campaign-pot-contracts";
+
+async function potContract(id: bigint, requested: unknown): Promise<`0x${string}` | null> {
+  // The four public pots on the original proxy predate qualified references.
+  if (requested == null || requested === "") return id <= 4n ? ORIGINAL_FAVOUR_POTS_ADDRESS : null;
+  if (!isWallet(requested)) return null;
+  const address = requested.toLowerCase() as `0x${string}`;
+  if (address === ORIGINAL_FAVOUR_POTS_ADDRESS.toLowerCase()) return ORIGINAL_FAVOUR_POTS_ADDRESS;
+  const current = favourPotsAddress();
+  if (address === current.toLowerCase()) return current;
+  return await getRedis()?.sismember(POT_CONTRACTS, address) ? address : null;
+}
+
+function requirePotContract() {
+  return NextResponse.json({ error: "Select the original contract for this pot." }, { status: 409 });
+}
+
 function potView(id: bigint, c: NonNullable<Awaited<ReturnType<typeof getCampaignRecord>>>) {
   return {
     campaignId: id.toString(),
@@ -95,21 +113,27 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Cap per favour must be between 0.10 and 1000 USDC" }, { status: 400 });
         }
         if (!operatorAddress()) return NextResponse.json({ error: "Server key not configured" }, { status: 503 });
-        const { campaignId, txHash } = await serverOpenCampaign(cap);
+        const address = favourPotsAddress();
+        const redis = getRedis();
+        if (!redis) return NextResponse.json({ error: "Pot reference storage unavailable" }, { status: 503 });
+        await redis.sadd(POT_CONTRACTS, address.toLowerCase());
+        const { campaignId, txHash } = await serverOpenCampaign(cap, address);
         trackEvent("favour_pot_opened", { campaignId: campaignId.toString() }).catch(() => {});
-        return NextResponse.json({ campaignId: campaignId.toString(), txHash, contract: favourPotsAddress() });
+        return NextResponse.json({ campaignId: campaignId.toString(), txHash, contract: address });
       }
 
       case "status": {
         const id = campaignIdOf(body.campaignId);
         if (!id) return NextResponse.json({ error: "campaignId required" }, { status: 400 });
-        const c = await getCampaignRecord(id);
+        const address = await potContract(id, body.contract);
+        if (!address) return requirePotContract();
+        const c = await getCampaignRecord(id, address);
         if (!c) return NextResponse.json({ error: "No such pot" }, { status: 404 });
         return NextResponse.json({
           ...potView(id, c),
-          feesWaitingUsd: formatUsdc(await feesAccrued()),
-          currentFeeBps: await currentFeeBps(),
-          contract: favourPotsAddress(),
+          feesWaitingUsd: formatUsdc(await feesAccrued(address)),
+          currentFeeBps: await currentFeeBps(address),
+          contract: address,
         });
       }
 
@@ -118,10 +142,12 @@ export async function POST(req: NextRequest) {
         const amount = usd(body.amountUsd);
         if (!id || !amount) return NextResponse.json({ error: "campaignId and amountUsd required" }, { status: 400 });
         if (amount < minFavourUnits()) return NextResponse.json({ error: "The minimum is 0.10 USDC" }, { status: 400 });
-        const c = await getCampaignRecord(id);
+        const address = await potContract(id, body.contract);
+        if (!address) return requirePotContract();
+        const c = await getCampaignRecord(id, address);
         if (!c) return NextResponse.json({ error: "No such pot" }, { status: 404 });
         if (c.closed) return NextResponse.json({ error: "This pot is closed" }, { status: 400 });
-        return NextResponse.json({ payload: buildFundCampaignTx(id, amount), amount: amount.toString() });
+        return NextResponse.json({ payload: buildFundCampaignTx(id, amount, address), amount: amount.toString() });
       }
 
       case "pay": {
@@ -131,7 +157,9 @@ export async function POST(req: NextRequest) {
         if (!id || !amount || !favour || !isWallet(body.recipient)) {
           return NextResponse.json({ error: "campaignId, favour, recipient wallet and amountUsd required" }, { status: 400 });
         }
-        const c = await getCampaignRecord(id);
+        const address = await potContract(id, body.contract);
+        if (!address) return requirePotContract();
+        const c = await getCampaignRecord(id, address);
         if (!c) return NextResponse.json({ error: "No such pot" }, { status: 404 });
         if (amount < minFavourUnits() || amount > c.cap) {
           return NextResponse.json({ error: `Amount must be between 0.10 and the pot's cap (${formatUsdc(c.cap)} USDC)` }, { status: 400 });
@@ -139,8 +167,8 @@ export async function POST(req: NextRequest) {
         if (amount > c.balance) return NextResponse.json({ error: "Not enough in the pot" }, { status: 400 });
         // The favour key is namespaced to the pot on-chain; each key pays once.
         const key = keccak256(toBytes(`favour:${favour}`));
-        const txHash = await serverPayFromPot(id, key, body.recipient, amount);
-        const feeTx = await withdrawFeesBestEffort();
+        const txHash = await serverPayFromPot(id, key, body.recipient, amount, address);
+        const feeTx = await withdrawFeesBestEffort(address);
         const { net, fee } = splitFee(amount, c.feeBps);
         trackEvent("favour_pot_paid", { campaignId: id.toString(), amount: formatUsdc(amount) }).catch(() => {});
         return NextResponse.json({

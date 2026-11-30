@@ -8,8 +8,10 @@
  */
 export const FAVOUR_POTS_CHAIN_ID = 480 as const;
 
+export const ORIGINAL_FAVOUR_POTS_ADDRESS = "0x26B4be6eC3Cf71CAA60a7272b9D54dca92D5FA8A" as const;
+
 export const FAVOUR_POTS_ADDRESS = (process.env.NEXT_PUBLIC_FAVOUR_POTS_ADDRESS ??
-  "0x26B4be6eC3Cf71CAA60a7272b9D54dca92D5FA8A") as `0x${string}`;
+  ORIGINAL_FAVOUR_POTS_ADDRESS) as `0x${string}`;
 
 /** Implementation behind the UUPS proxy; upgrades wait 6 hours (UpgradeScheduled event). */
 export const FAVOUR_POTS_IMPLEMENTATION = "0x5A6dB4f2B39D0ab21546c4e114499cCc155431F8" as const;

@@ -372,13 +372,13 @@ export function buildRefundFavourTx(id: `0x${string}`, address = favourPotsAddre
 }
 
 /** [permit2.approve, fundCampaignWithPermit2(id, amount)]: any World App wallet can top up a pot. */
-export function buildFundCampaignTx(campaignId: bigint, amount: bigint): MiniKitTxPayload {
+export function buildFundCampaignTx(campaignId: bigint, amount: bigint, address = favourPotsAddress()): MiniKitTxPayload {
   return {
     chainId: WORLD_CHAIN_ID,
     transactions: [
-      permit2Approve(amount),
+      permit2Approve(amount, address),
       {
-        to: favourPotsAddress(),
+        to: address,
         data: encodeFunctionData({ abi: FAVOUR_POTS_ABI, functionName: "fundCampaignWithPermit2", args: [campaignId, amount] }),
       },
     ],
@@ -390,11 +390,11 @@ export function buildFundCampaignTx(campaignId: bigint, amount: bigint): MiniKit
 // ---------------------------------------------------------------------------
 
 /** Opens a USDC pot with a per-favour cap. Returns the new campaign id from the event. */
-export async function serverOpenCampaign(cap: bigint): Promise<{ campaignId: bigint; txHash: string }> {
-  const txHash = await writeAndWait("openCampaign", [USDC_ADDRESS, cap]);
+export async function serverOpenCampaign(cap: bigint, address = favourPotsAddress()): Promise<{ campaignId: bigint; txHash: string }> {
+  const txHash = await writeAndWait("openCampaign", [USDC_ADDRESS, cap], address);
   const receipt = await publicClient().getTransactionReceipt({ hash: txHash });
   for (const log of receipt.logs) {
-    if (log.address.toLowerCase() !== favourPotsAddress().toLowerCase()) continue;
+    if (log.address.toLowerCase() !== address.toLowerCase()) continue;
     if (log.topics[0]?.toLowerCase() !== EVENT_CAMPAIGN_OPENED.toLowerCase()) continue;
     const ev = decodeEventLog({ abi: FAVOUR_POTS_ABI, data: log.data, topics: log.topics }) as unknown as {
       args: { id: bigint };
@@ -408,9 +408,10 @@ export async function serverPayFromPot(
   campaignId: bigint,
   key: `0x${string}`,
   recipient: `0x${string}`,
-  amount: bigint
+  amount: bigint,
+  address = favourPotsAddress()
 ): Promise<string> {
-  return writeAndWait("payFromPot", [campaignId, key, recipient, amount]);
+  return writeAndWait("payFromPot", [campaignId, key, recipient, amount], address);
 }
 
 /** Server releases a single favour as the releaser the funder named at fund time. */

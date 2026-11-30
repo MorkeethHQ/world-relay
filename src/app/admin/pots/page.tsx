@@ -10,6 +10,7 @@ import { MiniKit } from "@worldcoin/minikit-js";
 
 type Pot = {
   campaignId: string;
+  contract: string;
   balanceUsd: string;
   capUsd: string;
   totalFundedUsd: string;
@@ -33,6 +34,7 @@ async function call(secret: string, body: Record<string, unknown>) {
 export default function AdminPotsPage() {
   const [secret, setSecret] = useState("");
   const [potId, setPotId] = useState("");
+  const [potAddress, setPotAddress] = useState("");
   const [pot, setPot] = useState<Pot | null>(null);
   const [cap, setCap] = useState("5");
   const [fundAmount, setFundAmount] = useState("1");
@@ -45,15 +47,18 @@ export default function AdminPotsPage() {
   useEffect(() => {
     try {
       setSecret(sessionStorage.getItem("favour_admin_secret") || "");
-      const fromUrl = new URLSearchParams(window.location.search).get("pot");
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get("pot");
       setPotId(fromUrl || localStorage.getItem("favour_admin_pot") || "");
+      setPotAddress(fromUrl ? params.get("contract") || "" : localStorage.getItem("favour_admin_pot_contract") || "");
     } catch { /* storage blocked */ }
   }, []);
 
-  const remember = (s: string, id: string) => {
+  const remember = (s: string, id: string, contract = potAddress) => {
     try {
       sessionStorage.setItem("favour_admin_secret", s);
       localStorage.setItem("favour_admin_pot", id);
+      localStorage.setItem("favour_admin_pot_contract", contract);
     } catch { /* storage blocked */ }
   };
 
@@ -71,17 +76,20 @@ export default function AdminPotsPage() {
 
   const refresh = (id = potId) =>
     run("status", async () => {
-      const d = await call(secret, { action: "status", campaignId: id });
+      const d = await call(secret, { action: "status", campaignId: id, contract: potAddress });
       setPot(d);
+      setPotAddress(d.contract);
+      remember(secret, id, d.contract);
     });
 
   const openPot = () =>
     run("open", async () => {
       const d = await call(secret, { action: "open", capUsd: Number(cap) });
       setPotId(d.campaignId);
-      remember(secret, d.campaignId);
+      setPotAddress(d.contract);
+      remember(secret, d.campaignId, d.contract);
       setNote({ ok: true, text: `Pot #${d.campaignId} opened. Now fund it.` });
-      const s = await call(secret, { action: "status", campaignId: d.campaignId });
+      const s = await call(secret, { action: "status", campaignId: d.campaignId, contract: d.contract });
       setPot(s);
     });
 
@@ -89,13 +97,13 @@ export default function AdminPotsPage() {
     run("fund", async () => {
       if (!MiniKit.isInstalled()) throw new Error("Open FAVOUR inside World App to fund the pot.");
       const before = pot?.balanceUsd;
-      const d = await call(secret, { action: "prepare-fund", campaignId: potId, amountUsd: Number(fundAmount) });
+      const d = await call(secret, { action: "prepare-fund", campaignId: potId, contract: potAddress, amountUsd: Number(fundAmount) });
       const signed = await MiniKit.sendTransaction(d.payload);
       if (!signed) throw new Error("Not signed. Nothing moved.");
       setNote({ ok: true, text: "Signed. Waiting for World Chain..." });
       for (let i = 0; i < 12; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        const s = await call(secret, { action: "status", campaignId: potId });
+        const s = await call(secret, { action: "status", campaignId: potId, contract: potAddress });
         if (s.balanceUsd !== before) {
           setPot(s);
           setNote({ ok: true, text: `Pot #${potId} now holds ${s.balanceUsd} USDC.` });
@@ -110,6 +118,7 @@ export default function AdminPotsPage() {
       const d = await call(secret, {
         action: "pay",
         campaignId: potId,
+        contract: potAddress,
         favour: payFavour,
         recipient: payTo.trim(),
         amountUsd: Number(payAmount),
@@ -142,7 +151,7 @@ export default function AdminPotsPage() {
       <section className="flex flex-col gap-2 border-t pt-4">
         <p className="text-sm font-semibold">Pot</p>
         <div className="flex gap-2">
-          <input className={field} placeholder="Pot number" value={potId} onChange={(e) => { setPotId(e.target.value); remember(secret, e.target.value); }} />
+          <input className={field} placeholder="Pot number" value={potId} onChange={(e) => { setPotId(e.target.value); setPotAddress(""); setPot(null); remember(secret, e.target.value, ""); }} />
           <button className="rounded-xl border px-4 text-sm" disabled={!potId || !!busy} onClick={() => refresh()}>Load</button>
         </div>
         {pot && (
