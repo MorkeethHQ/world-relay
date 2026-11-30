@@ -50,7 +50,7 @@ export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, o
         <div className="welcome-copy">
           <p className="campaign-kicker">Open campaign · By FAVOUR</p>
           <h3>{hero.name}</h3>
-          <p>Help prove what a real person can do. Complete a small task, show your work and build a record of accepted favours.</p>
+          <p>Do a small real task, show your work, get it accepted.</p>
           <div className="welcome-reward"><span>{rewardLabel}</span><span>{signedIn && steps.length > 0 ? `${done} of ${steps.length} accepted` : steps.length > 0 ? `${steps.length} connected steps` : "Connected steps"}</span></div>
           <button type="button" onClick={onOpenWelcome} disabled={!welcome} aria-disabled={!welcome}>{welcomeLoading ? "Loading campaign…" : !welcome ? "Campaign unavailable" : signedIn && done > 0 ? "Continue campaign" : "Explore campaign"} <span aria-hidden>↗</span></button>
         </div>

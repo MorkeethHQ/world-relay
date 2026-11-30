@@ -1899,9 +1899,14 @@ export default function TaskDetailPage() {
           <AgentCard agent={task.agent} personality={agentPersonality} />
         )}
 
+        <h1 className="text-[26px] font-bold tracking-[-0.04em] leading-[1.1] text-gray-900 break-words">{task.description}</h1>
+
+        {task.rewardType === "usdc-v2" && !["cancelled", "failed"].includes(task.status) && (
+          <EscrowV2Panel task={task} onAction={fetchData} />
+        )}
+
         {/* ===== TASK INFO CARD ===== */}
         <div className="bg-white border border-gray-200 rounded-2xl p-4 shadow-sm">
-          <p className="text-[26px] font-bold tracking-[-0.04em] leading-[1.1] text-gray-900 mb-6 pb-1 break-words">{task.description}</p>
 
           <div className="grid grid-cols-2 gap-y-3 gap-x-3 sm:gap-x-4">
             <div>
@@ -2054,11 +2059,6 @@ export default function TaskDetailPage() {
 
         {/* ===== AI FOLLOW-UP ===== */}
         {task.aiFollowUp && <FollowUpCard followUp={task.aiFollowUp} />}
-
-        {/* ===== ESCROW V2 (usdc-v2 tasks: fund / release / refund) ===== */}
-        {task.rewardType === "usdc-v2" && !["cancelled", "failed"].includes(task.status) && (
-          <EscrowV2Panel task={task} onAction={fetchData} />
-        )}
 
         {/* ===== DISPUTE ACTIONS (flagged tasks - always visible, actionable) ===== */}
         {task.verificationResult?.verdict === "flag" && task.status !== "completed" && task.status !== "failed" && (
