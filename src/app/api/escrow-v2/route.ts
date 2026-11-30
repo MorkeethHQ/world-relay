@@ -8,6 +8,7 @@ import {
   EscrowV2Status,
   escrowV2Address,
   escrowV2Enabled,
+  isLegacyEscrowVersion,
   escrowV2MaxUsd,
   escrowV2MaxConcurrent,
   escrowV2TaskId,
@@ -76,7 +77,7 @@ function fundingCheckUnavailable() {
 }
 
 function hasEscrowBinding(task: Task): boolean {
-  return [ESCROW_V2_VERSION, FAVOUR_POTS_VERSION].includes(task.escrowV2Version ?? 0) &&
+  return (isLegacyEscrowVersion(task.escrowV2Version) || task.escrowV2Version === FAVOUR_POTS_VERSION) &&
     /^0x[0-9a-f]{40}$/i.test(task.escrowV2Address ?? "");
 }
 

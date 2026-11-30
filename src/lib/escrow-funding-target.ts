@@ -33,4 +33,3 @@ export async function resolveFundingTarget(task: Task, action: "read" | "prepare
   if (funded.length) return { ...task, escrowV2Address: funded[0].address, escrowV2Version: funded[0].version };
   return task;
 }
-

@@ -60,6 +60,10 @@ const RPC_URL = "https://worldchain-mainnet.g.alchemy.com/public";
  *  (Permit2 AllowanceTransfer fund path added after INCIDENT 2026-07-31). */
 export const ESCROW_V2_VERSION = 3;
 
+export function isLegacyEscrowVersion(version: number | null | undefined): boolean {
+  return version === 2 || version === ESCROW_V2_VERSION;
+}
+
 /**
  * The deployed, source-verified default. The ONLY place this literal may
  * exist outside its own guard test. Everything else calls escrowV2Address().

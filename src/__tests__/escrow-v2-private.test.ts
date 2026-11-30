@@ -180,3 +180,21 @@ it("shows the confirmed receipt amount only to the poster and helper and never c
     expect(await (await GET(getReq("task-1", cookie))).json()).not.toHaveProperty("paidUsdc");
   }
 });
+
+it("keeps a version-2 historical escrow readable and refundable on its saved address", async () => {
+  const historical = "0x4a86a95e91ad92e47c7c08edbb01dcb2219bc47c";
+  Object.assign(tasks.get("task-1")!, { escrowV2Version: 2, escrowV2Address: historical });
+  vi.stubEnv("ESCROW_V2_ENABLED", "");
+  const read = await GET(getReq("task-1", cookieFor(POSTER)));
+  expect(read.status).toBe(200);
+  expect(await read.json()).toMatchObject({ address: historical, record: { refundable: true } });
+  const write = await POST(postReq({ taskId: "task-1", action: "prepare-refund" }, cookieFor(POSTER)));
+  expect(write.status).toBe(200);
+  expect((await write.json()).payload.transactions[0].to).toBe(historical);
+});
+
+it("keeps a funded row with a missing legacy version on hold", async () => {
+  Object.assign(tasks.get("task-1")!, { escrowV2Version: null });
+  expect((await GET(getReq("task-1", cookieFor(POSTER)))).status).toBe(409);
+  expect((await POST(postReq({ taskId: "task-1", action: "prepare-refund" }, cookieFor(POSTER)))).status).toBe(409);
+});

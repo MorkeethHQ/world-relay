@@ -4,7 +4,7 @@ import { getRedis } from "@/lib/redis";
 import { broadcastEvent } from "@/lib/sse";
 import { notifyClaimReminder } from "@/lib/notifications";
 import { refundEscrow } from "@/lib/escrow";
-import { refundExpiredEscrowV2, ESCROW_V2_CONFIRM_GRACE_S, ESCROW_V2_VERSION } from "@/lib/escrow-v2";
+import { refundExpiredEscrowV2, ESCROW_V2_CONFIRM_GRACE_S, isLegacyEscrowVersion } from "@/lib/escrow-v2";
 import { FAVOUR_POTS_VERSION } from "@/lib/favour-pots";
 import { refundExpiredV4 } from "@/app/api/escrow-v2/v4";
 import { addNotification } from "@/lib/notifications-store";
@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
       task.rewardType === "usdc-v2" &&
       task.escrowTxHash &&
       /^0x[0-9a-f]{40}$/i.test(task.escrowV2Address ?? "") &&
-      (task.escrowV2Version === ESCROW_V2_VERSION || task.escrowV2Version === FAVOUR_POTS_VERSION) &&
+      (isLegacyEscrowVersion(task.escrowV2Version) || task.escrowV2Version === FAVOUR_POTS_VERSION) &&
       !task.settlementTx &&
       !task.escrowV2RefundTx &&
       now > new Date(task.deadline).getTime() + ESCROW_V2_CONFIRM_GRACE_S * 1000 + FOURTEEN_DAYS
