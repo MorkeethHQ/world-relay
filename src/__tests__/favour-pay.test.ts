@@ -42,9 +42,13 @@ vi.mock("@/lib/favour-pots", async (original) => ({
 // In-memory store with the real transition semantics for the fields the route writes.
 type StoredTask = Record<string, unknown> & { id: string };
 const tasks = vi.hoisted(() => new Map<string, StoredTask>());
+const taskIndex = vi.hoisted(() => ({ unavailable: false }));
 vi.mock("@/lib/store", () => ({
   getTask: async (id: string) => tasks.get(id),
-  listTasks: async () => Array.from(tasks.values()),
+  listTasks: async (opts?: { strict?: boolean }) => {
+    if (opts?.strict && taskIndex.unavailable) throw new Error("index unavailable");
+    return Array.from(tasks.values());
+  },
   createTask: async (input: Record<string, unknown>) => {
     const task = {
       id: `t${tasks.size + 1}`, claimant: null, status: "open", escrowTxHash: null, escrowV2Address: null, escrowV2Version: null,
@@ -134,6 +138,8 @@ async function fundOnChain(taskId: string, recipient: string, usd: number) {
 
 beforeEach(() => {
   process.env.ESCROW_V2_ENABLED = "1";
+  vi.unstubAllEnvs();
+  taskIndex.unavailable = false;
   tasks.clear(); kv.clear(); chain.records.clear(); chain.eventTx = null;
   kv.set(`campaign:draft:${P}`, JSON.stringify({ id: P, owner: BUILDER.toLowerCase(), status: "published" }));
   kv.set(`campaign:pay:${P}`, JSON.stringify({ perReviewUsd: 2, slots: PAY_SLOTS, createdAt: "2026-10-19T00:00:00.000Z" }));
@@ -227,6 +233,24 @@ describe("the money path on the existing escrow-v2 route", () => {
     const result = await pay({ action: "prepare-fund" });
     expect(result.status).toBe(409);
     expect(await result.json()).not.toHaveProperty("payload");
+  });
+
+  it("applies the limit to the full batch before reserving any slot", async () => {
+    await twoSlots();
+    vi.stubEnv("ESCROW_V2_MAX_CONCURRENT", "1");
+    const response = await pay({ action: "prepare-fund" });
+    expect(response.status).toBe(429);
+    expect(await response.json()).not.toHaveProperty("payload");
+    expect(kv.has("escrow-funding-intent:t1")).toBe(false);
+  });
+
+  it("holds the batch if the outstanding-payment index cannot be read", async () => {
+    await twoSlots();
+    vi.stubEnv("ESCROW_V2_MAX_CONCURRENT", "5");
+    taskIndex.unavailable = true;
+    const response = await pay({ action: "prepare-fund" });
+    expect(response.status).toBe(503);
+    expect(await response.json()).not.toHaveProperty("payload");
   });
 
   it("FUND: a stranger and a reviewer cannot prepare the builder's fund", async () => {

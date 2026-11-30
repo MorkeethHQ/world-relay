@@ -3,10 +3,11 @@ import { getAuthedAddress } from "@/lib/session";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
 import { getPublishedCampaign } from "@/lib/campaign-drafts";
 import { getPayPlan, listPaySlots, takePaySlot } from "@/lib/pay-slots";
-import { buildFundBatch, fundSummary, publicSlots, slotCounts, slotState } from "@/lib/pay-plan";
-import { ESCROW_V2_FUND_DISCLOSURE, ESCROW_V2_VERSION, EscrowV2Status, getEscrowV2Record, escrowV2Address, escrowV2DeadlineFor, escrowV2Enabled, escrowV2TaskId } from "@/lib/escrow-v2";
+import { buildFundBatch, fundSummary, isPaySlot, publicSlots, slotCounts, slotState } from "@/lib/pay-plan";
+import { ESCROW_V2_FUND_DISCLOSURE, ESCROW_V2_VERSION, EscrowV2Status, getEscrowV2Record, escrowV2Address, escrowV2DeadlineFor, escrowV2Enabled, escrowV2MaxConcurrent, escrowV2TaskId } from "@/lib/escrow-v2";
 import { resolveFundingTarget } from "@/lib/escrow-funding-target";
 import { reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
+import { listTasks } from "@/lib/store";
 import { trackEvent } from "@/lib/track";
 
 // PAID REVIEWS of one project (19 Oct 2026). Two things only live here:
@@ -72,9 +73,20 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       if (me.toLowerCase() !== owner.toLowerCase()) return NextResponse.json({ error: "Only the builder can fund reviews." }, { status: 403 });
       const plan = await getPayPlan(id);
       if (!plan) return NextResponse.json({ error: "This project has no paid reviews." }, { status: 404 });
-      const slots = await listPaySlots(id);
+      const tasks = await listTasks({ strict: true }).catch(() => null);
+      if (!tasks) return NextResponse.json({ error: "Could not check outstanding payments. Try again later." }, { status: 503 });
+      const slots = tasks.filter((t) => isPaySlot(t, id)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
       const unfunded = slots.filter((t) => slotState(t) === "taken" && t.claimant && /^0x[0-9a-fA-F]{40}$/.test(t.claimant));
       if (unfunded.length === 0) return NextResponse.json({ error: "No reviewer is waiting for funding." }, { status: 409 });
+      const maxOutstanding = escrowV2MaxConcurrent();
+      if (Number.isFinite(maxOutstanding)) {
+        const outstanding = tasks.filter((task) => task.rewardType === "usdc-v2" &&
+          task.poster.toLowerCase() === owner.toLowerCase() && task.escrowTxHash &&
+          !task.settlementTx && !task.escrowV2RefundTx).length;
+        if (outstanding + unfunded.length > maxOutstanding) {
+          return NextResponse.json({ error: "This batch would exceed the outstanding payment limit." }, { status: 429 });
+        }
+      }
       const address = escrowV2Address();
       const needsReview = () => NextResponse.json({ error: "A review slot already has funding or a different binding. Refresh before funding." }, { status: 409 });
       const unavailable = () => NextResponse.json({ error: "Could not confirm the funding targets. Try again later." }, { status: 503 });
