@@ -21,7 +21,7 @@ vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/escrow-v2")>();
   return {
     ...actual,
-    getEscrowV2Record: vi.fn(async (id: string) => chain.records.get(id) ?? null),
+    getEscrowV2Record: vi.fn(async (id: string) => chain.records.get(id) ?? { status: 0 }),
     verifyEscrowV2Funded: vi.fn(async (id: string, e: { recipient: string; amount: bigint; funder: string }) => {
       const rec = chain.records.get(id);
       if (!rec) return null;
@@ -33,6 +33,11 @@ vi.mock("@/lib/escrow-v2", async (importOriginal) => {
     refundExpiredEscrowV2: vi.fn(async () => null),
   };
 });
+
+vi.mock("@/lib/favour-pots", async (original) => ({
+  ...(await original<typeof import("@/lib/favour-pots")>()),
+  getFavourRecord: vi.fn(async () => ({ status: 0 })),
+}));
 
 // In-memory store with the real transition semantics for the fields the route writes.
 type StoredTask = Record<string, unknown> & { id: string };
@@ -64,10 +69,11 @@ vi.mock("@/lib/store", () => ({
     t.escrowTxHash = info.fundTxHash; t.escrowV2Address = info.contractAddress; t.escrowV2Version = info.version;
     return t;
   },
-  markEscrowV2Settled: async (id: string, tx: string) => {
-    const t = tasks.get(id);
+  markEscrowV2Settled: async (expected: StoredTask, tx: string, paidUsdc: number) => {
+    const t = tasks.get(expected.id);
     if (!t || t.rewardType !== "usdc-v2" || !t.escrowV2Address) return null;
-    t.status = "completed"; t.pendingRelease = false; t.settlementTx = tx;
+    if (t.settlementTx || t.escrowV2RefundTx || t.claimant !== expected.claimant || t.bountyUsdc !== expected.bountyUsdc) return null;
+    t.status = "completed"; t.pendingRelease = false; t.settlementTx = tx; t.escrowV2PaidUsdc = paidUsdc;
     return t;
   },
   markEscrowV2Refunded: async (id: string, tx: string) => {
@@ -82,8 +88,8 @@ vi.mock("@/lib/store", () => ({
 const kv = vi.hoisted(() => new Map<string, string>());
 vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
-    get: async (k: string) => kv.get(k) ?? null,
-    set: async (k: string, v: string, o?: { nx?: boolean }) => { if (o?.nx && kv.has(k)) return null; kv.set(k, String(v)); return "OK"; },
+    get: async (k: string) => k.startsWith("escrow-funding-intent:") ? JSON.parse(kv.get(k) ?? "null") : kv.get(k) ?? null,
+    set: async (k: string, v: string, o?: { nx?: boolean }) => { if (o?.nx && kv.has(k)) return null; kv.set(k, typeof v === "string" ? v : JSON.stringify(v)); return "OK"; },
     del: async (k: string) => { kv.delete(k); return 1; },
     smembers: async () => [], sadd: async () => 1,
   }),
@@ -210,6 +216,17 @@ describe("the money path on the existing escrow-v2 route", () => {
     expect([f1.args?.[1], f2.args?.[1]].map((a) => String(a).toLowerCase())).toEqual([R1.toLowerCase(), R2]);
     expect([f1.args?.[0], f2.args?.[0]]).toEqual([escrowV2TaskId("t1"), escrowV2TaskId("t2")]);
     expect(f1.args?.[2]).toBe(usdToUnits(2));
+    for (const id of ["t1", "t2"]) {
+      expect(JSON.parse(kv.get(`escrow-funding-intent:${id}`) ?? "null")).toEqual({ address: CONTRACT, version: 3 });
+    }
+  });
+
+  it("does not prepare a legacy batch for a slot already reserved on another rail", async () => {
+    await twoSlots();
+    kv.set("escrow-funding-intent:t1", JSON.stringify({ address: "0x" + "12".repeat(20), version: 4 }));
+    const result = await pay({ action: "prepare-fund" });
+    expect(result.status).toBe(409);
+    expect(await result.json()).not.toHaveProperty("payload");
   });
 
   it("FUND: a stranger and a reviewer cannot prepare the builder's fund", async () => {

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   ESCROW_V2_VERSION,
-  DEFAULT_ESCROW_V2_ADDRESS,
   ESCROW_V2_FUND_DISCLOSURE,
   ESCROW_V2_EVENT_FUNDED,
   ESCROW_V2_EVENT_RELEASED,
@@ -38,15 +37,12 @@ import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { trackEvent } from "@/lib/track";
 import type { Task } from "@/lib/types";
-import { getEscrowFundingIntent, reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
-import { ORIGINAL_FAVOUR_POTS_ADDRESS } from "@/lib/favour-pots-v3";
+import { reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
+import { resolveFundingTarget } from "@/lib/escrow-funding-target";
 import { handleV4, isV4Task, v4State } from "./v4";
 import {
   FAVOUR_POTS_DISCLOSURE,
   FAVOUR_POTS_VERSION,
-  FavourStatus,
-  favourIdFor,
-  getFavourRecord,
   currentFeeBps,
   favourPotsAddress,
   newFundingRailVersion,
@@ -73,36 +69,6 @@ import {
 
 function dark() {
   return NextResponse.json({ error: "not found" }, { status: 404 });
-}
-
-/** Find an issued target or corroborate a historical deposit before using intake defaults. */
-async function fundingTarget(task: Task, action: string): Promise<Task> {
-  if (task.rewardType !== "usdc-v2" || task.escrowTxHash || task.escrowV2Address || task.escrowV2Version != null) return task;
-  const intent = await getEscrowFundingIntent(task.id);
-  if (intent) return { ...task, escrowV2Address: intent.address, escrowV2Version: intent.version };
-  if (!/^0x[0-9a-f]{40}$/i.test(task.poster)) return task;
-  const unique = (current: `0x${string}`, original: `0x${string}`) =>
-    current.toLowerCase() === original.toLowerCase() ? [current] : [current, original];
-  const potsId = favourIdFor(task.poster as `0x${string}`, task.id);
-  const targets = await Promise.all([
-    ...unique(escrowV2Address(), DEFAULT_ESCROW_V2_ADDRESS).map(async (address) => ({
-      address,
-      version: ESCROW_V2_VERSION,
-      status: (await getEscrowV2Record(task.id, address))?.status,
-    })),
-    ...unique(favourPotsAddress(), ORIGINAL_FAVOUR_POTS_ADDRESS).map(async (address) => ({
-      address,
-      version: FAVOUR_POTS_VERSION,
-      status: (await getFavourRecord(potsId, address))?.status,
-    })),
-  ]);
-  const funded = targets.filter(({ status }) => status != null && status !== 0);
-  if (funded.length > 1) throw new Error("Conflicting escrow records");
-  if (action !== "read" && targets.some(({ status }) => status == null)) {
-    throw new Error("Could not check all known escrow contracts");
-  }
-  if (funded.length) return { ...task, escrowV2Address: funded[0].address, escrowV2Version: funded[0].version };
-  return task;
 }
 
 function fundingCheckUnavailable() {
@@ -177,7 +143,7 @@ export async function GET(req: NextRequest) {
   if (task?.escrowTxHash && task.rewardType === "usdc-v2" && !hasEscrowBinding(task)) return bindingNeedsReview();
   if (!escrowV2Enabled() && (!task || task.rewardType !== "usdc-v2")) return dark();
   if (task) {
-    try { task = await fundingTarget(task, "read"); }
+    try { task = await resolveFundingTarget(task, "read"); }
     catch { return fundingCheckUnavailable(); }
   }
   if (!escrowV2Enabled() && (!task || !hasEscrowBinding(task))) return dark();
@@ -232,7 +198,7 @@ export async function POST(req: NextRequest) {
   let task = await getTask(taskId);
   if (task?.escrowTxHash && task.rewardType === "usdc-v2" && !hasEscrowBinding(task)) return bindingNeedsReview();
   if (task && (action === "prepare-fund" || action === "verify-funded")) {
-    try { task = await fundingTarget(task, action); }
+    try { task = await resolveFundingTarget(task, action); }
     catch { return fundingCheckUnavailable(); }
   }
   if (!escrowV2Enabled() && (!task || !hasEscrowBinding(task))) return dark();

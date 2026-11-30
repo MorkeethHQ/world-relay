@@ -4,7 +4,9 @@ import { rateLimit, getClientIp } from "@/lib/rate-limit";
 import { getPublishedCampaign } from "@/lib/campaign-drafts";
 import { getPayPlan, listPaySlots, takePaySlot } from "@/lib/pay-slots";
 import { buildFundBatch, fundSummary, publicSlots, slotCounts, slotState } from "@/lib/pay-plan";
-import { ESCROW_V2_FUND_DISCLOSURE, escrowV2Address, escrowV2DeadlineFor, escrowV2Enabled, escrowV2TaskId } from "@/lib/escrow-v2";
+import { ESCROW_V2_FUND_DISCLOSURE, ESCROW_V2_VERSION, EscrowV2Status, getEscrowV2Record, escrowV2Address, escrowV2DeadlineFor, escrowV2Enabled, escrowV2TaskId } from "@/lib/escrow-v2";
+import { resolveFundingTarget } from "@/lib/escrow-funding-target";
+import { reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
 import { trackEvent } from "@/lib/track";
 
 // PAID REVIEWS of one project (19 Oct 2026). Two things only live here:
@@ -73,6 +75,25 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const slots = await listPaySlots(id);
       const unfunded = slots.filter((t) => slotState(t) === "taken" && t.claimant && /^0x[0-9a-fA-F]{40}$/.test(t.claimant));
       if (unfunded.length === 0) return NextResponse.json({ error: "No reviewer is waiting for funding." }, { status: 409 });
+      const address = escrowV2Address();
+      const needsReview = () => NextResponse.json({ error: "A review slot already has funding or a different binding. Refresh before funding." }, { status: 409 });
+      const unavailable = () => NextResponse.json({ error: "Could not confirm the funding targets. Try again later." }, { status: 503 });
+      try {
+        for (const slot of unfunded) {
+          if (slot.bountyUsdc !== plan.perReviewUsd) return needsReview();
+          const target = await resolveFundingTarget(slot, "prepare-fund");
+          if ((target.escrowV2Version != null && target.escrowV2Version !== ESCROW_V2_VERSION) ||
+              (target.escrowV2Address && target.escrowV2Address.toLowerCase() !== address.toLowerCase())) return needsReview();
+          const record = await getEscrowV2Record(slot.id, address);
+          if (!record) return unavailable();
+          if (record.status !== EscrowV2Status.None) return needsReview();
+        }
+        for (const slot of unfunded) {
+          if (!await reserveEscrowFundingTarget(slot.id, { address, version: ESCROW_V2_VERSION })) return needsReview();
+        }
+      } catch {
+        return unavailable();
+      }
       const nowMs = Date.now();
       const items = unfunded.map((t) => ({
         taskId: t.id,
@@ -80,12 +101,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         usd: plan.perReviewUsd,
         deadline: escrowV2DeadlineFor(t.deadline, nowMs),
       }));
-      const payload = buildFundBatch(items);
+      const payload = buildFundBatch(items, address);
       if (!payload) return NextResponse.json({ error: "Paid reviews are not open right now." }, { status: 404 });
       trackEvent("pay_prepare_fund", { campaignId: id, count: items.length, usd: items.length * plan.perReviewUsd }).catch(() => {});
       return NextResponse.json({
         payload,
-        contract: escrowV2Address(),
+        contract: address,
         summary: fundSummary(plan, unfunded, nowMs),
         slots: items.map((i) => ({ taskId: i.taskId, taskIdHash: escrowV2TaskId(i.taskId), amount: i.usd, deadline: i.deadline.toString() })),
         disclosure: ESCROW_V2_FUND_DISCLOSURE,

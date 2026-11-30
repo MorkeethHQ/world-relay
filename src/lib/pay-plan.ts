@@ -169,9 +169,9 @@ export function shortDate(iso: string): string {
  *  same calls the old board makes one at a time (escrow-v2.ts buildFundTransactions). */
 export function buildFundBatch(
   slots: Array<{ taskId: string; recipient: `0x${string}`; usd: number; deadline: bigint }>,
+  escrow = escrowV2Address(),
 ): MiniKitTxPayload | null {
   if (!escrowV2Enabled() || slots.length === 0) return null;
-  const escrow = escrowV2Address();
   const total = slots.reduce((sum, s) => sum + usdToUnits(s.usd), BigInt(0));
   return {
     chainId: WORLD_CHAIN_ID,
