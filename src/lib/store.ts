@@ -266,9 +266,12 @@ export async function getTask(id: string): Promise<Task | undefined> {
   }
 }
 
-export async function listTasks(): Promise<Task[]> {
+export async function listTasks({ strict = false } = {}): Promise<Task[]> {
   const redis = getRedis();
-  if (!redis) return [];
+  if (!redis) {
+    if (strict) throw new Error("Task storage is unavailable");
+    return [];
+  }
   try {
     const ids = await redis.smembers(TASK_LIST_KEY);
     if (ids.length === 0) return [];
@@ -281,7 +284,10 @@ export async function listTasks(): Promise<Task[]> {
 
     const tasks: Task[] = [];
     for (const raw of results) {
-      if (!raw) continue;
+      if (!raw) {
+        if (strict) throw new Error("Indexed task is unavailable");
+        continue;
+      }
       const task: Task = typeof raw === "string" ? JSON.parse(raw) : (raw as Task);
       tasks.push(normalizeTask(task));
     }
@@ -291,6 +297,7 @@ export async function listTasks(): Promise<Task[]> {
     );
   } catch (err) {
     console.error("[Store] Redis listTasks failed:", err);
+    if (strict) throw err;
     return [];
   }
 }

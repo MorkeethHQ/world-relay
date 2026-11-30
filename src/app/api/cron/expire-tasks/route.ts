@@ -19,7 +19,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const tasks = await listTasks();
+  let tasks: Awaited<ReturnType<typeof listTasks>>;
+  try {
+    tasks = await listTasks({ strict: true });
+  } catch {
+    return NextResponse.json({ error: "The expiry sweep could not read the task index." }, { status: 503 });
+  }
   const now = Date.now();
   const expired: string[] = [];
   const reminded: string[] = [];

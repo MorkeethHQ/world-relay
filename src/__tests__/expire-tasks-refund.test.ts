@@ -4,11 +4,12 @@ import { expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   task: {} as Record<string, unknown>,
   stored: {} as Record<string, unknown>,
+  list: vi.fn(),
   markRefund: vi.fn(),
   expire: vi.fn(),
 }));
 vi.mock("@/lib/store", () => ({
-  listTasks: async () => [{ ...state.task }],
+  listTasks: state.list,
   markEscrowV2Refunded: state.markRefund,
   expireOpenTask: state.expire,
 }));
@@ -32,6 +33,7 @@ it("keeps the confirmed refund when an old open task is also a candidate for arc
     claimant: null, description: "Local fixture", onChainId: null,
   };
   state.stored = { ...state.task };
+  state.list.mockResolvedValueOnce([{ ...state.task }]);
   state.markRefund.mockImplementation(async () => {
     state.stored = { ...state.stored, escrowV2RefundTx: "confirmed-mock", status: "expired" };
     return state.stored;
@@ -43,4 +45,14 @@ it("keeps the confirmed refund when an old open task is also a candidate for arc
   expect(response.status).toBe(200);
   expect(state.stored).toMatchObject({ status: "expired", escrowV2RefundTx: "confirmed-mock" });
   expect((await response.json()).escrowV2Swept).toEqual(["fixture"]);
+});
+
+it("reports task index failure as a failed sweep", async () => {
+  vi.stubEnv("CRON_SECRET", "local-cron-fixture");
+  state.list.mockRejectedValueOnce(new Error("Index unavailable"));
+  const response = await GET(new NextRequest("http://localhost/api/cron/expire-tasks", {
+    headers: { authorization: "Bearer local-cron-fixture" },
+  }));
+  expect(response.status).toBe(503);
+  expect(state.list).toHaveBeenLastCalledWith({ strict: true });
 });
