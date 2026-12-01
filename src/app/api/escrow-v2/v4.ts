@@ -29,9 +29,9 @@ import {
   withdrawFeesBestEffort,
 } from "@/lib/favour-pots";
 import { escrowV2DeadlineFor, escrowV2MaxConcurrent, usdToUnits } from "@/lib/escrow-v2";
-import { reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
+import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { USDC_ADDRESS } from "@/lib/contracts";
-import { listTasks, markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
+import { markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
 import { recordCompletion, getReputation } from "@/lib/reputation";
 import { recordFavourCompleted, completionPointsFor } from "@/lib/proof-of-favour";
@@ -161,18 +161,6 @@ export async function handleV4(
         return NextResponse.json({ error: "This favour can no longer be funded" }, { status: 400 });
       }
       if (task.escrowTxHash) return NextResponse.json({ error: "Already funded" }, { status: 409 });
-      const maxConcurrent = escrowV2MaxConcurrent();
-      if (Number.isFinite(maxConcurrent)) {
-        const tasks = await listTasks({ strict: true }).catch(() => null);
-        if (!tasks) return NextResponse.json({ error: "Could not check outstanding payments" }, { status: 503 });
-        const outstanding = tasks.filter((t) =>
-          t.rewardType === "usdc-v2" && t.poster === task.poster && t.escrowTxHash &&
-          !t.settlementTx && !t.escrowV2RefundTx
-        ).length;
-        if (outstanding >= maxConcurrent) {
-          return NextResponse.json({ error: "Settle an outstanding favour before funding another." }, { status: 429 });
-        }
-      }
       const releaser = operatorAddress();
       if (!releaser) return NextResponse.json({ error: "Payments are not configured on this server" }, { status: 503 });
       const existing = await getFavourRecord(id, address);
@@ -186,12 +174,12 @@ export async function handleV4(
       }
       const deadline = escrowV2DeadlineFor(task.deadline);
       try {
-        if (!await reserveEscrowFundingTarget(task.id, { address, version: FAVOUR_POTS_VERSION })) {
+        const reserved = await reserveEscrowFundingTargets(task.poster, [task.id], { address, version: FAVOUR_POTS_VERSION }, escrowV2MaxConcurrent());
+        if (reserved === "cap") return NextResponse.json({ error: "Settle an outstanding favour before funding another." }, { status: 429 });
+        if (reserved === "conflict") {
           return NextResponse.json({ error: "Funding was already prepared for another contract. Reload before continuing." }, { status: 409 });
         }
-      } catch {
-        return NextResponse.json({ error: "Could not save funding target" }, { status: 503 });
-      }
+      } catch { return NextResponse.json({ error: "Could not check outstanding payments or save funding target" }, { status: 503 }); }
       const feeBps = await currentFeeBps(address);
       trackEvent("favour_pots_prepare_fund", { taskId: task.id, bounty: task.bountyUsdc }).catch(() => {});
       return NextResponse.json({

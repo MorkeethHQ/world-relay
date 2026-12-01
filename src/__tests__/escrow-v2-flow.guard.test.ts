@@ -38,11 +38,14 @@ const chain = {
 const fundingIntents = new Map<string, { address: string; version: number }>();
 vi.mock("@/lib/escrow-funding-intent", () => ({
   getEscrowFundingIntent: async (id: string) => fundingIntents.get(id) ?? null,
-  reserveEscrowFundingTarget: async (id: string, target: { address: string; version: number }) => {
+  reserveEscrowFundingTargets: async (owner: string, [id]: string[], target: { address: string; version: number }, max: number) => {
+    const outstanding = [...tasks.values()].filter((task) => task.rewardType === "usdc-v2" &&
+      task.poster === owner && task.escrowTxHash && !task.settlementTx && !task.escrowV2RefundTx).length;
+    if (outstanding >= max) return "cap";
     const old = fundingIntents.get(id);
-    if (old) return old.address === target.address && old.version === target.version;
+    if (old) return old.address === target.address && old.version === target.version ? "ok" : "conflict";
     fundingIntents.set(id, target);
-    return true;
+    return "ok";
   },
 }));
 

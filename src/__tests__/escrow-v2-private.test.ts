@@ -15,11 +15,11 @@ const chain = vi.hoisted(() => ({
 const fundingIntents = new Map<string, { address: string; version: number }>();
 vi.mock("@/lib/escrow-funding-intent", () => ({
   getEscrowFundingIntent: async (id: string) => fundingIntents.get(id) ?? null,
-  reserveEscrowFundingTarget: async (id: string, target: { address: string; version: number }) => {
+  reserveEscrowFundingTargets: async (_owner: string, [id]: string[], target: { address: string; version: number }) => {
     const old = fundingIntents.get(id);
-    if (old) return old.address === target.address && old.version === target.version;
+    if (old) return old.address === target.address && old.version === target.version ? "ok" : "conflict";
     fundingIntents.set(id, target);
-    return true;
+    return "ok";
   },
 }));
 

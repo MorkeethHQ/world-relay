@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthedAddress } from "@/lib/session";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
-import { getPublishedCampaign } from "@/lib/campaign-drafts";
+import { getRedis } from "@/lib/redis";
+import { DRAFT_PREFIX, getPublishedCampaign } from "@/lib/campaign-drafts";
 import { getPayPlan, listPaySlots, takePaySlot } from "@/lib/pay-slots";
 import { buildFundBatch, fundSummary, isPaySlot, publicSlots, slotCounts, slotState } from "@/lib/pay-plan";
 import { ESCROW_V2_FUND_DISCLOSURE, ESCROW_V2_VERSION, EscrowV2Status, getEscrowV2Record, escrowV2Address, escrowV2DeadlineFor, escrowV2Enabled, escrowV2MaxConcurrent, escrowV2TaskId } from "@/lib/escrow-v2";
 import { resolveFundingTarget } from "@/lib/escrow-funding-target";
-import { reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
+import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { listTasks } from "@/lib/store";
 import { trackEvent } from "@/lib/track";
 
@@ -79,29 +80,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const unfunded = slots.filter((t) => slotState(t) === "taken" && t.claimant && /^0x[0-9a-fA-F]{40}$/.test(t.claimant));
       if (unfunded.length === 0) return NextResponse.json({ error: "No reviewer is waiting for funding." }, { status: 409 });
       const maxOutstanding = escrowV2MaxConcurrent();
-      if (Number.isFinite(maxOutstanding)) {
-        const outstanding = tasks.filter((task) => task.rewardType === "usdc-v2" &&
-          task.poster.toLowerCase() === owner.toLowerCase() && task.escrowTxHash &&
-          !task.settlementTx && !task.escrowV2RefundTx).length;
-        if (outstanding + unfunded.length > maxOutstanding) {
-          return NextResponse.json({ error: "This batch would exceed the outstanding payment limit." }, { status: 429 });
-        }
-      }
       const address = escrowV2Address();
       const needsReview = () => NextResponse.json({ error: "A review slot already has funding or a different binding. Refresh before funding." }, { status: 409 });
       const unavailable = () => NextResponse.json({ error: "Could not confirm the funding targets. Try again later." }, { status: 503 });
       try {
         for (const slot of unfunded) {
-          if (slot.bountyUsdc !== plan.perReviewUsd) return needsReview();
+          if (slot.poster.toLowerCase() !== owner.toLowerCase() || slot.bountyUsdc !== plan.perReviewUsd) return needsReview();
           const target = await resolveFundingTarget(slot, "prepare-fund");
           if ((target.escrowV2Version != null && target.escrowV2Version !== ESCROW_V2_VERSION) ||
               (target.escrowV2Address && target.escrowV2Address.toLowerCase() !== address.toLowerCase())) return needsReview();
           const record = await getEscrowV2Record(slot.id, address);
           if (!record) return unavailable();
           if (record.status !== EscrowV2Status.None) return needsReview();
-        }
-        for (const slot of unfunded) {
-          if (!await reserveEscrowFundingTarget(slot.id, { address, version: ESCROW_V2_VERSION })) return needsReview();
         }
       } catch {
         return unavailable();
@@ -115,6 +105,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }));
       const payload = buildFundBatch(items, address);
       if (!payload) return NextResponse.json({ error: "Paid reviews are not open right now." }, { status: 404 });
+      try {
+        const reserved = await reserveEscrowFundingTargets(owner, items.map((item) => item.taskId),
+          { address, version: ESCROW_V2_VERSION }, maxOutstanding, tasks);
+        if (reserved === "conflict") return needsReview();
+        if (reserved === "cap") return NextResponse.json({ error: "This batch would exceed the outstanding payment limit." }, { status: 429 });
+      } catch {
+        return unavailable();
+      }
       trackEvent("pay_prepare_fund", { campaignId: id, count: items.length, usd: items.length * plan.perReviewUsd }).catch(() => {});
       return NextResponse.json({
         payload,
@@ -132,8 +130,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 /** The builder's wallet: the draft's owner. Read through the draft store, which
  *  the public campaign shape leaves out on purpose. */
 async function ownerOf(id: string): Promise<string | null> {
-  const { getRedis } = await import("@/lib/redis");
-  const { DRAFT_PREFIX } = await import("@/lib/campaign-drafts");
   const redis = getRedis();
   if (!redis) return null;
   const raw = await redis.get(`${DRAFT_PREFIX}${id}`).catch(() => null);

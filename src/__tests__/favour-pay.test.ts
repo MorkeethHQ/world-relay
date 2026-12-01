@@ -94,6 +94,24 @@ vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
     get: async (k: string) => k.startsWith("escrow-funding-intent:") ? JSON.parse(kv.get(k) ?? "null") : kv.get(k) ?? null,
     set: async (k: string, v: string, o?: { nx?: boolean }) => { if (o?.nx && kv.has(k)) return null; kv.set(k, typeof v === "string" ? v : JSON.stringify(v)); return "OK"; },
+    eval: async (_: string, [owner, ...keys]: string[], [knownJson, targetJson, limit]: string[]) => {
+      const active = new Set(Object.keys(JSON.parse(kv.get(owner) ?? "{}")));
+      const known = JSON.parse(knownJson) as Record<string, string>;
+      const target = JSON.parse(targetJson);
+      for (const [key, state] of Object.entries(known)) {
+        if (state === "terminal") active.delete(key);
+        else if (state === "funded" || kv.has(key)) active.add(key);
+      }
+      for (const key of keys) {
+        const pinned = JSON.parse(kv.get(key) ?? "null");
+        if (pinned && (pinned.version !== target.version || pinned.address.toLowerCase() !== target.address.toLowerCase())) return "conflict";
+        active.add(key);
+      }
+      if (limit && active.size > Number(limit)) return "cap";
+      for (const key of keys) if (!kv.has(key)) kv.set(key, targetJson);
+      kv.set(owner, JSON.stringify(Object.fromEntries([...active].map((key) => [key, true]))));
+      return "ok";
+    },
     del: async (k: string) => { kv.delete(k); return 1; },
     smembers: async () => [], sadd: async () => 1,
   }),
@@ -108,7 +126,7 @@ vi.mock("@/lib/notifications-store", () => ({ addNotification: async () => {} })
 vi.mock("@/lib/track", () => ({ trackEvent: async () => {} }));
 vi.mock("@/lib/campaign-drafts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/campaign-drafts")>();
-  return { ...actual, getPublishedCampaign: async (id: string) => (id === "draft_p1" ? { id, company: "STRIVE", productName: "STRIVE", productUrl: "https://striverun.app", brief: "Post one run and tell me the first step that was unclear to you", pieces: [], rewardPerPiecePoints: 10, pieceTaskIds: {}, companyChecked: false } : null) };
+  return { ...actual, getPublishedCampaign: async (id: string) => (["draft_p1", "draft_p2"].includes(id) ? { id, company: "STRIVE", productName: "STRIVE", productUrl: "https://striverun.app", brief: "Post one run and tell me the first step that was unclear to you", pieces: [], rewardPerPiecePoints: 10, pieceTaskIds: {}, companyChecked: false } : null) };
 });
 
 import { POST as escrowPOST } from "@/app/api/escrow-v2/route";
@@ -126,7 +144,7 @@ const params = { params: Promise.resolve({ id: P }) };
 
 const req = (url: string, body?: unknown) =>
   new Request(url, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined) as never;
-const pay = (body: unknown) => payPOST(req(`http://localhost/api/projects/${P}/pay`, body), params);
+const pay = (body: unknown, id = P) => payPOST(req(`http://localhost/api/projects/${id}/pay`, body), { params: Promise.resolve({ id }) });
 const escrow = (body: unknown) => escrowPOST(req("http://localhost/api/escrow-v2", body));
 
 async function fundOnChain(taskId: string, recipient: string, usd: number) {
@@ -233,6 +251,25 @@ describe("the money path on the existing escrow-v2 route", () => {
     const result = await pay({ action: "prepare-fund" });
     expect(result.status).toBe(409);
     expect(await result.json()).not.toHaveProperty("payload");
+  });
+
+  it("shares the cap across concurrent project batches and single-favour funding", async () => {
+    await twoSlots();
+    const second = "draft_p2";
+    kv.set(`campaign:draft:${second}`, JSON.stringify({ id: second, owner: BUILDER.toLowerCase(), status: "published" }));
+    kv.set(`campaign:pay:${second}`, JSON.stringify({ perReviewUsd: 2, slots: PAY_SLOTS, createdAt: "2026-10-19T00:00:00.000Z" }));
+    viewer.wallet = R1;
+    expect((await pay({ action: "take" }, second)).status).toBe(201);
+    viewer.wallet = R2;
+    expect((await pay({ action: "take" }, second)).status).toBe(201);
+    viewer.wallet = BUILDER;
+    tasks.set("single", { ...tasks.get("t1")!, id: "single", companyCampaignId: null });
+    vi.stubEnv("ESCROW_V2_MAX_CONCURRENT", "2");
+
+    const replies = await Promise.all([pay({ action: "prepare-fund" }), pay({ action: "prepare-fund" }, second)]);
+    expect(replies.map((r) => r.status).sort()).toEqual([200, 429]);
+    expect((await escrow({ action: "prepare-fund", taskId: "single", poster: BUILDER.toLowerCase() })).status).toBe(429);
+    expect(kv.has("escrow-funding-intent:single")).toBe(false);
   });
 
   it("applies the limit to the full batch before reserving any slot", async () => {

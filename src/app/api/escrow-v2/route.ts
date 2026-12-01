@@ -25,7 +25,6 @@ import {
 } from "@/lib/escrow-v2";
 import {
   getTask,
-  listTasks,
   markEscrowV2Funded,
   markEscrowV2Settled,
   markEscrowV2Refunded,
@@ -38,7 +37,7 @@ import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { trackEvent } from "@/lib/track";
 import type { Task } from "@/lib/types";
-import { reserveEscrowFundingTarget } from "@/lib/escrow-funding-intent";
+import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { resolveFundingTarget } from "@/lib/escrow-funding-target";
 import { handleV4, isV4Task, v4State } from "./v4";
 import {
@@ -87,16 +86,6 @@ function bindingNeedsReview() {
 
 function pinnedAddress(task: Task): `0x${string}` {
   return (task.escrowV2Address ?? escrowV2Address()) as `0x${string}`;
-}
-
-/** Funded, not yet exited (neither released nor refunded). */
-function isOpenFundedV2(t: Task): boolean {
-  return (
-    t.rewardType === "usdc-v2" &&
-    !!t.escrowTxHash &&
-    !t.settlementTx &&
-    !t.escrowV2RefundTx
-  );
 }
 
 // R2 finding 2, 14 Oct 2026: GET ?taskId= and prepare-refund named the funder
@@ -235,17 +224,6 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Already funded" }, { status: 409 });
       }
       // Concurrency cap (env-configurable; unlimited when unset).
-      const maxConcurrent = escrowV2MaxConcurrent();
-      if (Number.isFinite(maxConcurrent)) {
-        const openFunded = (await listTasks()).filter(
-          (t) => t.poster === task.poster && isOpenFundedV2(t)
-        ).length;
-        if (openFunded >= maxConcurrent) {
-          return NextResponse.json({
-            error: `You have ${openFunded} funded favours in flight — settle one before funding another.`,
-          }, { status: 429 });
-        }
-      }
       // Double-fund fail-closed: the contract reverts TaskAlreadyFunded, but
       // refuse to even build the transaction if the slot is taken on-chain.
       const existing = await getEscrowV2Record(taskId, pinnedAddress(task));
@@ -257,7 +235,9 @@ export async function POST(req: NextRequest) {
       const deadline = escrowV2DeadlineFor(task.deadline);
       const address = pinnedAddress(task);
       try {
-        if (!await reserveEscrowFundingTarget(task.id, { address, version: ESCROW_V2_VERSION })) {
+        const reserved = await reserveEscrowFundingTargets(task.poster, [task.id], { address, version: ESCROW_V2_VERSION }, escrowV2MaxConcurrent());
+        if (reserved === "cap") return NextResponse.json({ error: "Settle an outstanding favour before funding another." }, { status: 429 });
+        if (reserved === "conflict") {
           return NextResponse.json({ error: "Funding was already prepared for another contract. Reload before continuing." }, { status: 409 });
         }
       } catch { return fundingCheckUnavailable(); }
