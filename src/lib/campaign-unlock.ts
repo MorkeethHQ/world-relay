@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { parseUnits } from "viem";
 import type { Task } from "./types";
 import { getCampaign } from "./campaigns";
@@ -13,8 +14,8 @@ import { trackEvent } from "./track";
 //   claimant + threshold of counted completions. Flags and non-Orb never count.
 // - Paid means settled: the payout tx hash is persisted BEFORE awaiting the
 //   receipt (a timeout must not lose a broadcast tx), and `paid` flips true only
-//   on a confirmed success receipt. A hashless or reverted attempt is held
-//   for reconciliation, with its original identity intact.
+//   on a confirmed success receipt. An ambiguous attempt is held for
+//   reconciliation. A confirmed revert can authorize one bound replacement.
 // - The pot is a HARD cap enforced by slot reservation BEFORE the transfer is
 //   sent, so concurrent unlocks cannot overdraw it.
 //
@@ -43,7 +44,50 @@ type PayoutAttempt = {
   amountUnits: string;
   createdAt: string;
   hash: string | null;
+  phase?: "ready" | "sending";
+  retryOf?: string;
 };
+
+// Queue first: if Redis refuses it, neither the budget nor the payout changes.
+const RESERVE_PAYOUT = `
+  if redis.call("GET", KEYS[4]) ~= ARGV[1] then return 0 end
+  local rawState = redis.call("GET", KEYS[2])
+  local state = rawState and cjson.decode(rawState) or {}
+  local rawAttempt = redis.call("GET", KEYS[1])
+  local attempt = rawAttempt and cjson.decode(rawAttempt) or nil
+  if state.paid then return 0 end
+  if attempt and attempt.phase == "ready" then return 1 end
+  local count = tonumber(redis.call("GET", KEYS[3]) or "0")
+  if not count or count < 0 or count % 1 ~= 0 then return 0 end
+  if ARGV[5] == "" then
+    if attempt or state.reserved or type(state.payTx) == "string" then return 0 end
+    count = count + 1
+    if count > tonumber(ARGV[4]) then return 0 end
+  else
+    if not state.reserved or count == 0 then return 0 end
+    if (attempt and (attempt.hash ~= ARGV[5] or attempt.retryOf)) or
+       (not attempt and state.payTx ~= ARGV[5]) then return 0 end
+  end
+  redis.call("SADD", KEYS[5], ARGV[6])
+  redis.call("MSET", KEYS[1], ARGV[2], KEYS[2], ARGV[3], KEYS[3], tostring(count))
+  return 1
+`;
+
+// A reserved attempt is known unsent until this transition. A lost response
+// from the transition itself is ambiguous and must hold the attempt.
+const CLAIM_PAYOUT = `
+  if redis.call("GET", KEYS[2]) ~= ARGV[1] then return 0 end
+  local raw = redis.call("GET", KEYS[1])
+  if not raw then return 0 end
+  local attempt = cjson.decode(raw)
+  if attempt.phase ~= "ready" then return 0 end
+  return redis.call("SET", KEYS[1], ARGV[2]) and 1 or 0
+`;
+
+const RELEASE_LOCK = `
+  if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end
+  return 0
+`;
 
 const USDC_TRANSFER_ABI = [{
   name: "transfer",
@@ -177,9 +221,8 @@ export async function recordCampaignCompletion(
   return { counted: progress > current, unlockTx };
 }
 
-// A durable SET NX owns the only broadcast. An expired process or lost reply
-// cannot make another worker the sender. The retry job only reconciles an
-// existing attempt when its exact transaction hash is available.
+// Use the old lock during reconciliation and reservation. The durable claim
+// protects new workers after the lock expires. Old workers must drain first.
 export async function tryUnlockPayout(
   campaignId: string,
   wallet: string,
@@ -191,8 +234,13 @@ export async function tryUnlockPayout(
 
   const recipient = wallet.toLowerCase() as `0x${string}`;
   const amount = campaign.unlock.unlockAmount;
+  const amountUnits = parseUnits(amount.toString(), 6).toString();
   const key = `unlock:${campaignId}:attempt:${recipient}`;
+  const lockKey = `unlock:${campaignId}:lock:${recipient}`;
+  const lockOwner = randomUUID();
   const retry = `${campaignId}|${recipient}`;
+  let locked = false;
+
   const settle = async (hash: string) => {
     await saveState(campaignId, recipient, { reserved: true, paid: true, payTx: hash });
     await redis.srem("unlock:retry", retry);
@@ -200,6 +248,8 @@ export async function tryUnlockPayout(
   };
 
   try {
+    locked = Boolean(await redis.set(lockKey, lockOwner, { nx: true, px: 60_000 }));
+    if (!locked) return null;
     const state = await loadState(campaignId, recipient);
     if (state.paid) {
       await redis.srem("unlock:retry", retry);
@@ -209,11 +259,15 @@ export async function tryUnlockPayout(
     const raw = await redis.get<PayoutAttempt | string>(key);
     const existing = typeof raw === "string" ? JSON.parse(raw) as PayoutAttempt : raw;
     const knownHash = existing?.hash ?? state.payTx;
+    let revertedHash: string | undefined;
     if (knownHash) {
-      return await resolveTxOnChain(knownHash) === "success" ? await settle(knownHash) : null;
+      const result = await resolveTxOnChain(knownHash);
+      if (result === "success") return await settle(knownHash);
+      if (result !== "reverted" || existing?.retryOf) return null;
+      revertedHash = knownHash;
+    } else if (existing?.phase !== "ready" && (existing || state.reserved)) {
+      return null;
     }
-    // An older reserved row with no hash may have been broadcast before this version.
-    if (existing || state.reserved) return null;
 
     const clients = sendPayout ? null : getPayoutClients();
     const submit = sendPayout ?? (clients && ((to, usd) => defaultSendPayout(clients, to, usd)));
@@ -222,27 +276,31 @@ export async function tryUnlockPayout(
       return null;
     }
 
-    const attempt: PayoutAttempt = {
-      campaignId, recipient, sender: clients?.wallet.account.address ?? null,
-      token: USDC_ADDRESS, chainId: 480, amountUnits: parseUnits(amount.toString(), 6).toString(),
-      createdAt: new Date().toISOString(), hash: null,
-    };
-    await redis.sadd("unlock:retry", retry);
-    if (!await redis.set(key, JSON.stringify(attempt), { nx: true })) return null;
+    const sender = clients?.wallet.account.address ?? null;
+    if (existing && (existing.sender !== sender || existing.amountUnits !== amountUnits ||
+        existing.campaignId !== campaignId || existing.recipient !== recipient ||
+        existing.chainId !== 480 || existing.token !== USDC_ADDRESS)) return null;
+    // A legacy row has no saved settlement terms. It can reconcile the hash,
+    // but only a bound attempt can authorize a replacement transfer.
+    if (revertedHash && !existing) return null;
 
-    const reservedCount = await redis.incr(paidCountKey(campaignId));
-    if (reservedCount * amount > campaign.unlock.pot) {
-      await redis.decr(paidCountKey(campaignId));
-      await redis.srem("unlock:retry", retry);
-      // The reservation owner has not attempted a broadcast.
-      await redis.del(key);
-      return null;
-    }
-    await saveState(campaignId, recipient, { reserved: true, paid: false, payTx: null });
+    const attempt: PayoutAttempt = existing?.phase === "ready" ? existing : {
+      campaignId, recipient, sender, token: USDC_ADDRESS, chainId: 480, amountUnits,
+      createdAt: new Date().toISOString(), hash: null, phase: "ready", retryOf: revertedHash,
+    };
+    const pending = JSON.stringify({ reserved: true, paid: false, payTx: null });
+    const maxCount = Number(parseUnits(campaign.unlock.pot.toString(), 6) / BigInt(amountUnits));
+    const reserved = await redis.eval(RESERVE_PAYOUT,
+      [key, stateKey(campaignId, recipient), paidCountKey(campaignId), lockKey, "unlock:retry"],
+      [lockOwner, JSON.stringify(attempt), pending, maxCount, revertedHash ?? "", retry]);
+    if (reserved !== 1) return null;
+
+    const sending: PayoutAttempt = { ...attempt, phase: "sending" };
+    if (await redis.eval(CLAIM_PAYOUT, [key, lockKey], [lockOwner, JSON.stringify(sending)]) !== 1) return null;
 
     const result = await submit(recipient, amount);
     if (!result) return null;
-    if (!await redis.set(key, JSON.stringify({ ...attempt, hash: result.hash }))) return null;
+    if (!await redis.set(key, JSON.stringify({ ...sending, hash: result.hash }))) return null;
     if (!await result.confirm()) return null;
 
     const paid = await settle(result.hash);
@@ -251,6 +309,10 @@ export async function tryUnlockPayout(
   } catch (err) {
     console.error(`[Unlock] Payout requires reconciliation for ${campaignId}`, err);
     return null;
+  } finally {
+    if (locked) {
+      await redis.eval(RELEASE_LOCK, [lockKey], [lockOwner]).catch(() => {});
+    }
   }
 }
 
@@ -266,7 +328,10 @@ export async function retryPendingUnlocks(
     const [campaignId, wallet] = entry.split("|");
     if (!campaignId || !wallet) continue;
     const tx = await tryUnlockPayout(campaignId, wallet, sendPayout);
-    if (tx) settled++;
+    if (tx) {
+      await redis.srem("unlock:retry", entry);
+      settled++;
+    }
   }
   return { retried: entries.length, settled };
 }

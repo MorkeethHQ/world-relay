@@ -1,3 +1,4 @@
+import { mockUnlockEval } from "./campaign-unlock-redis-fixture";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { Task } from "@/lib/types";
 import type { PayoutResult } from "@/lib/campaign-unlock";
@@ -9,6 +10,11 @@ const mockSets = new Map<string, Set<string>>();
 
 vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
+    eval: (...args: Parameters<ReturnType<typeof mockUnlockEval>>) => mockUnlockEval(mockStore, (key, member) => {
+      const members = mockSets.get(key) ?? new Set<string>();
+      members.add(member);
+      mockSets.set(key, members);
+    })(...args),
     get: async (key: string) => mockStore.get(key) ?? null,
     set: async (key: string, value: string, opts?: { nx?: boolean }) => {
       if (opts?.nx && mockStore.has(key)) return null;

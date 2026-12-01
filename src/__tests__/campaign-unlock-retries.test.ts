@@ -1,12 +1,17 @@
+import { mockUnlockEval } from "./campaign-unlock-redis-fixture";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
   values: new Map<string, unknown>(), retry: new Set<string>(),
   send: vi.fn(), wait: vi.fn(), receipt: vi.fn(),
-  failSave: null as null | "attempt" | "hash" | "paid",
+  failSave: null as null | "attempt" | "claim" | "hash" | "paid",
 }));
 vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
+    eval: (...args: Parameters<ReturnType<typeof mockUnlockEval>>) => mockUnlockEval(
+      fake.values, (_, member) => fake.retry.add(member),
+      () => fake.failSave === "attempt", () => fake.failSave === "claim",
+    )(...args),
     get: async (key: string) => fake.values.get(key) ?? null,
     set: async (key: string, value: unknown, opts?: { nx?: boolean }) => {
       if (opts?.nx && fake.values.has(key)) return null;
@@ -113,11 +118,53 @@ it.each(["attempt", "hash", "paid"] as const)("handles a failed %s save without 
   expect(fake.send).toHaveBeenCalledTimes(initialCalls);
 });
 
-it("preserves a reverted hash without reporting a payment or automatically resending", async () => {
+it("preserves the reverted hash and holds if the next receipt read is inconclusive", async () => {
   fake.wait.mockResolvedValue({ transactionHash: hash, status: "reverted" });
-  fake.receipt.mockResolvedValue({ transactionHash: hash, status: "reverted" });
+  fake.receipt.mockRejectedValue(new Error("receipt unavailable"));
   expect(await tryPayout()).toBeNull();
   expect(await tryPayout()).toBeNull();
   expect(attempt().hash).toBe(hash);
   expect(fake.send).toHaveBeenCalledTimes(1);
+});
+
+it("defers to an active old worker lock", async () => {
+  const lockKey = `unlock:${campaign}:lock:${wallet}`;
+  fake.values.set(lockKey, "1");
+  expect(await tryPayout()).toBeNull();
+  expect(fake.send).not.toHaveBeenCalled();
+  expect(fake.values.get(lockKey)).toBe("1");
+});
+
+it("cleans the original mixed-case queue member when a saved transfer settles", async () => {
+  fake.values.set(stateKey, JSON.stringify({ reserved: true, paid: false, payTx: hash }));
+  fake.retry.add(`${campaign}|0x${wallet.slice(2).toUpperCase()}`);
+  expect((await retryPendingUnlocks()).settled).toBe(1);
+  expect(fake.retry.size).toBe(0);
+  expect(fake.send).not.toHaveBeenCalled();
+});
+
+it("allows one replacement after a confirmed revert and keeps the same budget slot", async () => {
+  const retryHash = "0x" + "44".repeat(32);
+  fake.send.mockResolvedValueOnce(hash).mockResolvedValueOnce(retryHash);
+  fake.wait.mockResolvedValueOnce({ transactionHash: hash, status: "reverted" })
+    .mockResolvedValueOnce({ transactionHash: retryHash, status: "reverted" });
+  fake.receipt.mockImplementation(async (args: { hash: string }) => ({ transactionHash: args.hash, status: "reverted" }));
+  expect(await tryPayout()).toBeNull();
+  expect(await tryPayout()).toBeNull();
+  expect(await tryPayout()).toBeNull();
+  expect(fake.send).toHaveBeenCalledTimes(2);
+  expect(fake.values.get(`unlock:${campaign}:paidCount`)).toBe(1);
+});
+
+it("resumes an atomically reserved payout that was never claimed for sending", async () => {
+  fake.failSave = "claim";
+  expect(await tryPayout()).toBeNull();
+  expect(fake.send).not.toHaveBeenCalled();
+  expect(attempt().phase).toBe("ready");
+  expect(JSON.parse(String(fake.values.get(stateKey))).reserved).toBe(true);
+  expect(fake.values.get(`unlock:${campaign}:paidCount`)).toBe(1);
+  fake.failSave = null;
+  expect(await tryPayout()).toBe(hash);
+  expect(fake.send).toHaveBeenCalledTimes(1);
+  expect(fake.values.get(`unlock:${campaign}:paidCount`)).toBe(1);
 });
