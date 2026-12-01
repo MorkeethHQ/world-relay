@@ -71,7 +71,9 @@ vi.mock("@/lib/favour-pots", async (importOriginal) => {
       chain.released.push({ id, to });
       return "0x" + "cd".repeat(32);
     }),
-    serverRefundFavour: vi.fn(async () => "0x" + "ef".repeat(32)),
+    serverRefundFavour: vi.fn(async (_id, _address, _save, reserve) => (
+      await reserve() ? "0x" + "ef".repeat(32) : null
+    )),
     withdrawFeesBestEffort: vi.fn(async () => {
       chain.withdrawn++;
       return null;
@@ -412,7 +414,7 @@ describe("Existing funded escrows during a deployment", () => {
     const task = tasks.get("fav-1")! as unknown as import("@/lib/types").Task;
     vi.mocked(pots.verifyPotsReceipt).mockResolvedValueOnce(true);
     expect(await refundExpiredV4(task)).not.toBeNull();
-    expect(pots.serverRefundFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), storedContract, expect.any(Function));
+    expect(pots.serverRefundFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), storedContract, expect.any(Function), expect.any(Function));
   });
 });
 

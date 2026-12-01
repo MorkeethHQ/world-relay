@@ -1,3 +1,4 @@
+import { isRefundReverted } from "./escrow-refund-attempt";
 import { campaignPayoutsHeld, campaignPayoutHoldMessage } from "./campaign-payout-hold";
 /**
  * FavourPots rail (version 4): FAVOUR v3 money on World Chain mainnet.
@@ -424,8 +425,26 @@ export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${str
 }
 
 /** After the deadline anyone may refund; the money always goes to the funder. */
-export async function serverRefundFavour(id: `0x${string}`, address: `0x${string}`, onSubmitted?: (hash: `0x${string}`) => Promise<void>): Promise<string> {
-  return writeAndWait("refundFavour", [id], address, onSubmitted);
+export async function serverRefundFavour(
+  id: `0x${string}`,
+  address: `0x${string}`,
+  onSubmitted?: (hash: `0x${string}`) => Promise<void>,
+  reserve?: () => Promise<boolean>,
+): Promise<string | null> {
+  const account = operatorAccount();
+  if (!account) return null;
+  const refund = { address, abi: FAVOUR_POTS_ABI, functionName: "refundFavour", args: [id] } as const;
+  const pub = publicClient();
+  const ready = await pub.simulateContract({ ...refund, account }).then(() => true, () => false);
+  if (!ready || (reserve && !await reserve())) return null;
+  const hash = await walletClient().writeContract(refund);
+  await onSubmitted?.(hash);
+  const receipt = await pub.waitForTransactionReceipt({ hash }).catch(() => null);
+  return receipt?.transactionHash === hash && receipt.status === "success" ? hash : null;
+}
+
+export function favourRefundReverted(hash: `0x${string}`): Promise<boolean> {
+  return isRefundReverted(hash, (tx) => publicClient().getTransactionReceipt({ hash: tx }));
 }
 
 /** Sends accrued fees to the fee address stored on the contract. Best effort; returns null if none. */

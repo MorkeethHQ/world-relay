@@ -13,6 +13,7 @@ import {
   buildReleaseFavourTx,
   currentFeeBps,
   favourIdFor,
+  favourRefundReverted,
   favourPotsAddress,
   feeLine,
   findPotsEventTx,
@@ -357,9 +358,10 @@ export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | 
     const txHash = await findPotsEventTx(EVENT_FAVOUR_REFUNDED, id, address);
     return txHash && await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
   }
-  if (attempt || !rec || rec.status !== FavourStatus.Funded) return null;
+  if (!rec || rec.status !== FavourStatus.Funded || attempt === "pending") return null;
+  if (attempt && !await favourRefundReverted(attempt)) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
-  if (!await reserveRefundAttempt(address, id)) return null;
-  const txHash = await serverRefundFavour(id, address, (hash) => saveRefundHash(address, id, hash));
-  return await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
+  const txHash = await serverRefundFavour(id, address,
+    (hash) => saveRefundHash(address, id, hash), () => reserveRefundAttempt(address, id, attempt ?? undefined));
+  return txHash && await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
 }
