@@ -63,7 +63,7 @@ const raw = (...a: (string | number)[]) => new Promise<any>((res) => {
   sock.write(`*${a.length}\r\n` + a.map((x) => `$${Buffer.byteLength(String(x))}\r\n${x}\r\n`).join(""));
 });
 
-type Fault = "before" | "drop-after" | void;
+type Fault = "before" | "after" | "drop-after" | void;
 let hook: (cmd: string[]) => Fault | Promise<Fault> = () => {};
 let afterApply: (cmd: string[], label: string) => void | Promise<void> = () => {};
 let seen: string[] = [];
@@ -108,6 +108,7 @@ beforeAll(async () => {
         if (f === "before") { res.statusCode = 500; return res.end('{"error":"injected before"}'); }
         const v = await raw(...cmd);
         await afterApply(cmd, l);
+        if (f === "after") { res.statusCode = 500; return res.end('{"error":"injected after"}'); }
         if (f === "drop-after") return void req.socket.destroy();
         out.push(v && v.err ? { error: v.err } : { result: enc(v) });
       }
@@ -326,6 +327,29 @@ describeRedis("P6 gate for replacement builds", () => {
     await pay();
     expect(await snapshot()).toEqual(before);
     expect(chain.broadcasts).toBe(0);
+  });
+  it("G9 a payout reserved while open is not claimed or sent after a pause or a build change", async () => {
+    hook = (c) => label(c) === "CLAIM" ? "before" : undefined;
+    await pay(); hook = () => {};
+    expect((await json(K("payout"))).state).toBe("reserved_unsigned");
+    const nonceBefore = await raw("GET", NONCE());
+    for (const set of [pauseSwitch, () => openSwitch("some-other-build")]) {
+      await set();
+      await cron(); await pay();
+      expect((await json(K("payout"))).state).toBe("reserved_unsigned");
+      expect(await raw("GET", NONCE())).toBe(nonceBefore);
+      expect(chain.broadcasts).toBe(0);
+    }
+  });
+  it("G10 RULING NEEDED: a helper held while paused reaches payout with a later proof after opening", async () => {
+    // Pins today's behaviour for review. Oscar's NO, ONLY NEW ONES is met for
+    // queueing (G5). Whether a later proof may pay this helper is not decided.
+    await pauseSwitch();
+    await fresh.recordCampaignCompletion(task());
+    await openSwitch();
+    const r = await fresh.recordCampaignCompletion(task());
+    expect(r.counted).toBe(false); // the later proof does not count as progress
+    expect(r.unlockTx).toBe(chain.txs[0].hash); // but it does reach the payout
   });
 });
 
@@ -546,7 +570,7 @@ describeRedis("unchanged behaviour, moved from the unit suite to real Redis", ()
     await pay();
     const steps = [...seen];
     const double: string[] = [];
-    for (let i = 0; i < steps.length; i++) for (const f of ["before", "drop-after"] as const) {
+    for (let i = 0; i < steps.length; i++) for (const f of ["before", "after", "drop-after"] as const) {
       await raw("FLUSHALL"); await openSwitch(); await initNonce();
       Object.assign(chain, { txs: [], broadcasts: 0, sentHashes: [] });
       let n = 0;
