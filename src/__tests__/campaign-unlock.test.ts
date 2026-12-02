@@ -123,12 +123,14 @@ describe("clean gate", () => {
 });
 
 describe("progress", () => {
-  // Progress now counts in one gated Lua write. The cap is tested against real
-  // Redis (U6 in campaign-unlock-safe-parts.real-redis.test.ts).
-  it("with payouts paused, reaching the threshold writes no payout state", async () => {
+  // Progress now counts in one gated Lua write. This store has no eval, so
+  // the write fails: this only proves a store error counts nothing and writes
+  // no payout state. The pause itself is tested against real Redis (C1, G10),
+  // and the cap is U6 in campaign-unlock-safe-parts.real-redis.test.ts.
+  it("a store error at the progress write counts nothing and writes no payout state", async () => {
     for (let i = 0; i < UNLOCK.unlockThreshold; i++) {
       const r = await recordCampaignCompletion(cleanTask());
-      expect(r.unlockTx).toBeNull();
+      expect(r).toEqual({ counted: false, unlockTx: null });
     }
     expect([...mockStore.keys()]).toEqual([]);
     expect([...mockSets.keys()].every((k) => k.includes(":progress:"))).toBe(true);

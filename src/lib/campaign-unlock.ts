@@ -21,8 +21,9 @@ import {
 // - Payouts start paused (P6). Only an operator-set switch per campaign, naming
 //   the running build, lets a build write anything that changes payout state:
 //   progress, lease, reservation, claim, send, send result, settlement, queue
-//   cleanup and paid-event acknowledgement. A paused build writes nothing,
-//   except removing its own send marker once a send is over (the drain).
+//   cleanup and paid-event acknowledgement. A paused build writes nothing
+//   else, except three releases of its own: its send marker once a send is
+//   over (the drain), its payout lease and its paid-event claim.
 // - A pause is confirmed (pauseStatus) only when the switch is closed and every
 //   send authorized before it has finished.
 // - Every lifecycle write is fenced by payout ID, attempt ID, generation, state

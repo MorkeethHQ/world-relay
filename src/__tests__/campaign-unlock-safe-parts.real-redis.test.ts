@@ -705,6 +705,35 @@ describeRedis("review 4 finding 1: a paused or wrong-build writer writes nothing
     await cron();
     expect(await raw("SCARD", "unlock:retry")).toBe(0);
   });
+  it("S1 a pause that lands at the settlement write leaves the payout unpaid and in flight", async () => {
+    chain.finalLag = 50;
+    await pay();
+    const nonce = await json(NONCE());
+    chain.finalLag = 0;
+    let paused = false;
+    hook = async (c) => { if (label(c) === "FINALIZE" && !paused) { paused = true; await pauseSwitch(); } };
+    await cron();
+    hook = () => {};
+    expect(paused).toBe(true);
+    expect((await json(K("state"))).paid).toBe(false);
+    expect((await json(K("payout"))).state).toBe("broadcast_unresolved");
+    expect(await json(NONCE())).toEqual(nonce);
+    expect(await raw("SCARD", "unlock:events:pending")).toBe(0);
+    await openSwitch();
+    await cron();
+    expect([(await json(K("state"))).paid, paidTo(), distinctBroadcasts()]).toEqual([true, 1, 1]);
+  });
+  it("S2 a pause that lands at the send-result write appends nothing and still drains the marker", async () => {
+    chain.finalLag = 50;
+    let paused = false;
+    hook = async (c) => { if (label(c) === "RECORD" && !paused) { paused = true; await pauseSwitch(); } };
+    await pay();
+    hook = () => {};
+    expect(paused).toBe(true);
+    expect((await json(K("payout"))).sends).toHaveLength(1);
+    expect(await raw("SCARD", `unlock:${C}:sending`)).toBe(0);
+    expect(chain.broadcasts).toBe(1);
+  });
   it("C6 a pause is confirmed only after sends authorized before it have drained", async () => {
     const { pauseStatus } = await import("@/lib/campaign-unlock");
     let release!: () => void, inSend!: () => void;
