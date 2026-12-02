@@ -51,15 +51,36 @@ async function writeReach(clientId: string): Promise<void> {
   ]);
 }
 
+// options.once: an ID this event is counted for at most once (for unlock_paid,
+// the payout ID). The marker and every counter change commit in one atomic
+// write, so a replay after a lost reply, or two overlapping replays, count it once.
+export type TrackOptions = { once?: string };
+
 export function trackEvent(
   event: string,
   data?: Record<string, string | number | boolean>,
+  options?: TrackOptions,
 ): Promise<void> {
-  return outliveResponse(writeEvent(event, data));
+  return outliveResponse(writeEvent(event, data, options));
 }
+
+// KEYS once-set, log, counts, daily. ARGV onceId, entry, event, logged(1/0), ttlSeconds.
+const WRITE_ONCE = `
+if redis.call("SADD", KEYS[1], ARGV[1]) == 0 then return 0 end
+if ARGV[4] == "1" then
+  redis.call("LPUSH", KEYS[2], ARGV[2])
+  redis.call("LTRIM", KEYS[2], 0, 4999)
+end
+redis.call("HINCRBY", KEYS[3], ARGV[3], 1)
+redis.call("HINCRBY", KEYS[4], ARGV[3], 1)
+redis.call("EXPIRE", KEYS[4], tonumber(ARGV[5]))
+return 1
+`;
+
 async function writeEvent(
   event: string,
   data?: Record<string, string | number | boolean>,
+  options?: TrackOptions,
 ): Promise<void> {
   const redis = getRedis();
   if (!redis) return;
@@ -71,6 +92,12 @@ async function writeEvent(
   // 5000-entry window within days.
   const HIGH_FREQUENCY =
     event === "feed_loaded" || event === "page_view" || event === "daily_reveal_viewed";
+  if (options?.once) {
+    await redis.eval(WRITE_ONCE,
+      [`events:once:${event}`, "events:log", "events:counts", `events:daily:${today}`],
+      [options.once, entry, event, HIGH_FREQUENCY ? "0" : "1", 30 * 86400]);
+    return;
+  }
   await Promise.all([
     ...(HIGH_FREQUENCY ? [] : [redis.lpush("events:log", entry), redis.ltrim("events:log", 0, 4999)]),
     redis.hincrby("events:counts", event, 1),

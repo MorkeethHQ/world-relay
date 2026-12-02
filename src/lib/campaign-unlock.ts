@@ -6,7 +6,8 @@ import { getRedis } from "./redis";
 import { getPayoutClients, USDC_ADDRESS } from "./escrow";
 import { trackEvent } from "./track";
 import {
-  ACQUIRE_LEASE, CLAIM, FINALIZE, MARK_SEND, RECORD_SEND_RESULT, RELEASE_LEASE, RESERVE,
+  ACQUIRE_LEASE, CLAIM, CLEANUP, EVENT_ACK, EVENT_CLAIM, FINALIZE, MARK_SEND, PROGRESS,
+  RECORD_SEND_RESULT, RELEASE_LEASE, RESERVE, SEND_RECHECK,
   readFinalEvidence, signTransfer, unlockKeys,
   type EvidenceClient, type PayoutRecord, type PayoutTerms, type SigningWallet,
 } from "./unlock-payout-safety";
@@ -18,7 +19,12 @@ import {
 // - Cash unlocks ONLY through the clean gate: AI verdict "pass" + Orb-verified
 //   claimant + threshold of counted completions. Flags and non-Orb never count.
 // - Payouts start paused (P6). Only an operator-set switch per campaign, naming
-//   the running build, lets a build reserve, claim or broadcast.
+//   the running build, lets a build write anything that changes payout state:
+//   progress, lease, reservation, claim, send, send result, settlement, queue
+//   cleanup and paid-event acknowledgement. A paused build writes nothing,
+//   except removing its own send marker once a send is over (the drain).
+// - A pause is confirmed (pauseStatus) only when the switch is closed and every
+//   send authorized before it has finished.
 // - Every lifecycle write is fenced by payout ID, attempt ID, generation, state
 //   and action (P3), and is safe to replay after a lost reply.
 // - The transfer is signed for a nonce taken from the relayer nonce record,
@@ -33,6 +39,7 @@ import {
 //   unlock:{campaignId}:paidCount          reserved slots (pot accounting)
 //   unlock:{campaignId}:payout:{wallet}    fenced payout record
 //   unlock:{campaignId}:writer             operator switch {open, build}
+//   unlock:{campaignId}:sending            send authorizations not yet finished
 //   unlock:relayer:{chainId}:{sender}      nonce record {next, owner, block}
 //   unlock:retry                           set of "{campaignId}|{wallet}" in flight
 
@@ -120,13 +127,20 @@ export async function recordCampaignCompletion(
   const redis = getRedis();
   if (!redis) return none;
 
-  // Count DISTINCT tasks, capped at maxCountedPerUser. sadd is idempotent, so
-  // repeating the same (multi-completion) task never advances progress.
-  const current = Number((await redis.scard(progressKey(campaignId, wallet))) || 0);
-  let progress = current;
-  if (current < campaign.unlock.maxCountedPerUser) {
-    await redis.sadd(progressKey(campaignId, wallet), task.id);
-    progress = Number((await redis.scard(progressKey(campaignId, wallet))) || 0);
+  // Count DISTINCT tasks, capped at maxCountedPerUser, in one write that also
+  // checks the P6 switch. sadd is idempotent, so repeating the same
+  // (multi-completion) task never advances progress. While payouts are paused,
+  // or the switch names another build, the proof counts for nothing here.
+  let current: number, progress: number;
+  try {
+    const res = await redis.eval(PROGRESS,
+      [progressKey(campaignId, wallet), unlockKeys.writerSwitch(campaignId)],
+      [task.id, campaign.unlock.maxCountedPerUser, currentBuildId(options)]);
+    if (!Array.isArray(res)) return none;
+    [current, progress] = res.map(Number);
+  } catch {
+    console.error(`[Unlock] Progress not recorded in ${campaignId}: store_error`);
+    return none;
   }
 
   if (progress < campaign.unlock.unlockThreshold) return { counted: progress > current, unlockTx: null };
@@ -148,22 +162,44 @@ function parseJson<T>(raw: unknown): T | null {
   return (typeof raw === "string" ? JSON.parse(raw) : raw) as T;
 }
 
-// P6 read before any write. A paused switch, or one naming another build,
-// leaves storage untouched. The atomic writes check it again.
-async function writerOpen(campaignId: string, buildId: string): Promise<boolean> {
+// P6 confirmed pause. Read only: no build writes the switch. Confirmed means
+// the switch is closed and every send authorized while it was open has
+// finished. A marker left by a crashed send keeps the pause unconfirmed until
+// an operator checks that payout (fails towards unconfirmed).
+export async function pauseStatus(campaignId: string): Promise<{ open: boolean; inFlight: number; confirmed: boolean }> {
   const redis = getRedis();
-  if (!redis || !buildId) return false;
-  const s = parseJson<{ open?: unknown; build?: unknown }>(await redis.get(unlockKeys.writerSwitch(campaignId)));
-  return !!s && s.open === true && s.build === buildId;
+  if (!redis) return { open: false, inFlight: 0, confirmed: false };
+  const s = parseJson<{ open?: unknown }>(await redis.get(unlockKeys.writerSwitch(campaignId)));
+  const open = !!s && s.open === true;
+  const inFlight = Number((await redis.scard(unlockKeys.sending(campaignId))) || 0);
+  return { open, inFlight, confirmed: !open && inFlight === 0 };
 }
 
-async function deliverPaidEvent(member: string): Promise<void> {
+const EVENT_CLAIM_MS = 60_000;
+
+// Pending member: "{campaignId}|{wallet}|{hash}". The payout ID is the first
+// two parts. track.ts records the event at most once per payout ID, so a
+// replay after a lost acknowledgement does not count it again. The pending
+// entry is removed only after that write succeeded, by the replayer that
+// claimed it, while the switch is open.
+async function deliverPaidEvent(member: string, buildId: string): Promise<void> {
   const redis = getRedis();
   if (!redis) return;
-  const [campaignId] = member.split("|");
-  const amount = getCampaign(campaignId)?.unlock?.unlockAmount ?? 0;
-  await trackEvent("unlock_paid", { campaignId, amount }).catch(() => {});
-  await redis.srem(unlockKeys.events, member);
+  const [campaignId, wallet] = member.split("|");
+  if (!campaignId || !wallet) return;
+  const switchKey = unlockKeys.writerSwitch(campaignId);
+  const claimKey = unlockKeys.eventClaim(member);
+  const owner = randomUUID();
+  if (await redis.eval(EVENT_CLAIM, [claimKey, switchKey], [owner, EVENT_CLAIM_MS, buildId]) !== "ok") return;
+  try {
+    const amount = getCampaign(campaignId)?.unlock?.unlockAmount ?? 0;
+    await trackEvent("unlock_paid", { campaignId, amount }, { once: `${campaignId}|${wallet}` });
+  } catch {
+    console.error(`[Unlock] Paid event not recorded in ${campaignId}: kept pending`);
+    await redis.eval(RELEASE_LEASE, [claimKey], [owner]).catch(() => {});
+    return;
+  }
+  await redis.eval(EVENT_ACK, [unlockKeys.events, claimKey, switchKey], [member, owner, buildId]);
 }
 
 // One pass over a payout. Each step is one fenced, atomic, replay-safe write.
@@ -188,20 +224,21 @@ export async function tryUnlockPayout(
   const buildId = currentBuildId(options);
   const members = [...new Set([payoutId, ...(options.retryMembers ?? [])])];
 
+  const sendingKey = unlockKeys.sending(campaignId);
+
   const before = parseJson<PayoutRecord>(await redis.get(recordKey));
   if (before?.state === "settled") {
-    for (const m of members) await redis.srem(unlockKeys.retry, m);
+    // Queue cleanup is a payout write too: refused while paused.
+    await redis.eval(CLEANUP, [unlockKeys.retry, switchKey], [buildId, JSON.stringify(members)]).catch(() => null);
     return before.settledHash ?? null;
   }
   if (before?.state === "needs_reconciliation") return null;
-  // Only new reservations need the switch to be read first. In-flight payouts
-  // can still be settled from final evidence while paused.
-  if ((!before || before.state === "not_claimed") && !await writerOpen(campaignId, buildId)) return null;
 
   const owner = randomUUID();
   let generation = -1;
   try {
-    generation = Number(await redis.eval(ACQUIRE_LEASE, [leaseKey, recordKey], [owner, LEASE_MS, payoutId]));
+    // P6: a paused or mismatched switch denies the lease, so nothing below runs.
+    generation = Number(await redis.eval(ACQUIRE_LEASE, [leaseKey, recordKey, switchKey], [owner, LEASE_MS, payoutId, buildId]));
     if (generation < 1) return null;
     const gen = String(generation);
     const op = () => randomUUID();
@@ -253,14 +290,14 @@ export async function tryUnlockPayout(
         const pub = clients.pub as unknown as EvidenceClient;
         const nonceKey = unlockKeys.nonce(rec.terms.chainId, rec.signed.sender);
         const finalize = async (hash: string, outcome: "settled" | "reverted") => redis.eval(FINALIZE,
-          [recordKey, oldStateKey, unlockKeys.retry, nonceKey, unlockKeys.events],
-          [payoutId, gen, op(), attemptId, hash, JSON.stringify(members), `${payoutId}|${hash}`, `${payoutId}|${attemptId}`, outcome]);
+          [recordKey, oldStateKey, unlockKeys.retry, nonceKey, unlockKeys.events, switchKey, sendingKey],
+          [payoutId, gen, op(), attemptId, hash, JSON.stringify(members), `${payoutId}|${hash}`, `${payoutId}|${attemptId}`, outcome, buildId]);
         const check = async (): Promise<string | null | undefined> => {
           for (const hash of rec.candidates ?? []) {
             const evidence = await readFinalEvidence(pub, hash, rec.terms!);
             if (evidence === "final_success") {
               if (await finalize(hash, "settled") !== "settled") return null;
-              await deliverPaidEvent(`${payoutId}|${hash}`);
+              await deliverPaidEvent(`${payoutId}|${hash}`, buildId);
               return hash;
             }
             if (evidence === "final_revert") {
@@ -274,9 +311,13 @@ export async function tryUnlockPayout(
           const decided = await check();
           if (decided !== undefined) return decided;
         }
-        // Broadcast only the committed bytes, after P6 passes again.
+        // Broadcast only the committed bytes, after P6 passes again. The
+        // authorization adds a send marker; the switch is checked once more
+        // after its reply, and a closed switch revokes the marker unsent.
         const sendOp = op();
-        if (await redis.eval(MARK_SEND, [recordKey, switchKey], [payoutId, gen, sendOp, attemptId, buildId]) !== "ok") return null;
+        const marker = `${payoutId}|${sendOp}`;
+        if (await redis.eval(MARK_SEND, [recordKey, switchKey, sendingKey], [payoutId, gen, sendOp, attemptId, buildId, marker]) !== "ok") return null;
+        if (await redis.eval(SEND_RECHECK, [switchKey, sendingKey], [buildId, marker]) !== "ok") return null;
         let result = "accepted";
         try {
           await pub.sendRawTransaction({ serializedTransaction: rec.signed.raw as `0x${string}` });
@@ -284,15 +325,19 @@ export async function tryUnlockPayout(
           // "already known", a lost reply or a dropped socket: the evidence decides.
           result = `error:${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`;
         }
-        await redis.eval(RECORD_SEND_RESULT, [recordKey], [payoutId, gen, op(), attemptId, sendOp, result]).catch(() => null);
+        // Always clears the marker (the send is over); appends only while open.
+        await redis.eval(RECORD_SEND_RESULT, [recordKey, switchKey, sendingKey],
+          [payoutId, gen, op(), attemptId, sendOp, result, buildId, marker]).catch(() => null);
         const decided = await check();
         return decided ?? null;
       }
       return null;
     }
     return null;
-  } catch (err) {
-    console.error(`[Unlock] Payout held for reconciliation in ${campaignId}`, err);
+  } catch {
+    // A fixed reason only. Store and node errors can quote command arguments,
+    // which include the signed transfer bytes (review 4, finding 3).
+    console.error(`[Unlock] Payout held for reconciliation in ${campaignId}: step_failed`);
     return null;
   } finally {
     if (generation >= 1) await redis.eval(RELEASE_LEASE, [leaseKey], [owner]).catch(() => {});
@@ -307,8 +352,11 @@ export async function retryPendingUnlocks(
 ): Promise<{ retried: number; settled: number }> {
   const redis = getRedis();
   if (!redis) return { retried: 0, settled: 0 };
+  const buildId = currentBuildId(options);
   for (const member of ((await redis.smembers(unlockKeys.events)) || []) as string[]) {
-    await deliverPaidEvent(member);
+    await deliverPaidEvent(member, buildId).catch(() => {
+      console.error("[Unlock] Paid event replay failed: kept pending");
+    });
   }
   const entries = ((await redis.smembers(unlockKeys.retry)) || []) as string[];
   let settled = 0;

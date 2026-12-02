@@ -123,14 +123,8 @@ describe("clean gate", () => {
 });
 
 describe("progress", () => {
-  it("progress caps at maxCountedPerUser", async () => {
-    for (let i = 0; i < UNLOCK.maxCountedPerUser + 3; i++) {
-      await recordCampaignCompletion(cleanTask());
-    }
-    const p = await getUnlockProgress(CAMPAIGN_ID, WALLET);
-    expect(p!.progress).toBe(UNLOCK.maxCountedPerUser);
-  });
-
+  // Progress now counts in one gated Lua write. The cap is tested against real
+  // Redis (U6 in campaign-unlock-safe-parts.real-redis.test.ts).
   it("with payouts paused, reaching the threshold writes no payout state", async () => {
     for (let i = 0; i < UNLOCK.unlockThreshold; i++) {
       const r = await recordCampaignCompletion(cleanTask());

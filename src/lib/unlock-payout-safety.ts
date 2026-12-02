@@ -51,11 +51,16 @@ export const unlockKeys = {
   paidCount: (c: string) => `unlock:${c}:paidCount`,
   // P6: one switch per campaign. Only an operator writes it. No build does.
   writerSwitch: (c: string) => `unlock:${c}:writer`,
+  // P6 drain: one member per send authorized while the switch was open and
+  // not yet finished. A pause is confirmed only when this set is empty.
+  sending: (c: string) => `unlock:${c}:sending`,
+  progress: (c: string, w: string) => `unlock:${c}:progress:${w.toLowerCase()}`,
   // P2: one nonce record per chain and sender. Only an operator creates or resets it.
   nonce: (chainId: number, sender: string) => `unlock:relayer:${chainId}:${sender.toLowerCase()}`,
   retry: "unlock:retry",
   escalations: "unlock:escalations",
   events: "unlock:events:pending",
+  eventClaim: (member: string) => `unlock:events:claim:${member}`,
 };
 
 export const HASH_RE = /^0x[0-9a-f]{64}$/i;
@@ -91,9 +96,12 @@ local function mark(rec, op, res)
 end
 `;
 
-// KEYS lease, record. ARGV owner, leaseMs, payoutId.
+// KEYS lease, record, switch. ARGV owner, leaseMs, payoutId, build.
 // P3: every acquisition by a new owner adds 1 to the generation in the same write.
+// P6: a paused or mismatched switch denies the lease and writes nothing, so a
+// held payout keeps its generation, state and evidence untouched.
 export const ACQUIRE_LEASE = LIB + `
+if not gateOpen(KEYS[3], ARGV[4]) then return -2 end
 local cur = redis.call("GET", KEYS[1])
 local rec = load(KEYS[2])
 if cur then
@@ -179,8 +187,9 @@ redis.call("SET", KEYS[1], cjson.encode(rec))
 return "ok"
 `;
 
-// KEYS record, switch. ARGV payoutId, gen, op, attemptId, build.
-// P6 again before broadcast. Moves Signed to Broadcast unresolved and appends the send.
+// KEYS record, switch, sending. ARGV payoutId, gen, op, attemptId, build, marker.
+// P6 again before broadcast. Moves Signed to Broadcast unresolved, appends the
+// send and adds the send authorization marker in the same write.
 export const MARK_SEND = LIB + `
 local rec = load(KEYS[1])
 local d = done(rec, ARGV[3]); if d then return d end
@@ -190,17 +199,22 @@ if not (fence(rec, ARGV[1], ARGV[2], ARGV[4], "signed", "payout")
 rec.state = "broadcast_unresolved"
 if type(rec.sends) ~= "table" then rec.sends = {} end
 table.insert(rec.sends, { op = ARGV[3], gen = tonumber(ARGV[2]) })
+if KEYS[3] then redis.call("SADD", KEYS[3], ARGV[6]) end
 mark(rec, ARGV[3], "ok")
 redis.call("SET", KEYS[1], cjson.encode(rec))
 return "ok"
 `;
 
-// KEYS record. ARGV payoutId, gen, op, attemptId, sendOp, result.
-// Append-only: a send result never replaces a candidate or an earlier result.
+// KEYS record, switch, sending. ARGV payoutId, gen, op, attemptId, sendOp, result, build, marker.
+// The send is over, so its authorization marker is always removed (drain),
+// even when paused or stale. The result is appended only under the fence and
+// the open switch. Append-only: it never replaces a candidate or a result.
 export const RECORD_SEND_RESULT = LIB + `
+if KEYS[3] then redis.call("SREM", KEYS[3], ARGV[8]) end
 local rec = load(KEYS[1])
 local d = done(rec, ARGV[3]); if d then return d end
 if not fence(rec, ARGV[1], ARGV[2], ARGV[4], "broadcast_unresolved", "payout") then return "stale" end
+if not gateOpen(KEYS[2], ARGV[7]) then return "paused" end
 if type(rec.sends) ~= "table" then rec.sends = {} end
 table.insert(rec.sends, { op = ARGV[5], gen = tonumber(ARGV[2]), result = ARGV[6] })
 mark(rec, ARGV[3], "ok")
@@ -208,8 +222,9 @@ redis.call("SET", KEYS[1], cjson.encode(rec))
 return "ok"
 `;
 
-// KEYS record, state, retry, nonce, events.
-// ARGV payoutId, gen, op, attemptId, hash, retryMembers(json), eventMember, nonceOwner, outcome.
+// KEYS record, state, retry, nonce, events, switch, sending.
+// ARGV payoutId, gen, op, attemptId, hash, retryMembers(json), eventMember, nonceOwner, outcome, build.
+// P6: refused unless the switch is open for this build.
 // P4: one write commits the terminal state, the old paid flag, removal from
 // the retry set, release of the nonce owner and the pending unlock_paid event.
 // outcome "settled" needs final success; "reverted" holds for reconciliation.
@@ -221,7 +236,12 @@ if not (fence(rec, ARGV[1], ARGV[2], ARGV[4], "signed", "payout")
 local known = false
 for _, c in ipairs(rec.candidates or {}) do if c == ARGV[5] then known = true end end
 if not known then return "unknown_hash" end
+if not gateOpen(KEYS[6], ARGV[10]) then return "paused" end
 for _, m in ipairs(cjson.decode(ARGV[6])) do redis.call("SREM", KEYS[3], m) end
+-- A terminal payout sends no more, so any marker it left (a lost reply) is drained.
+for _, m in ipairs(redis.call("SMEMBERS", KEYS[7])) do
+  if string.sub(m, 1, string.len(ARGV[1]) + 1) == ARGV[1] .. "|" then redis.call("SREM", KEYS[7], m) end
+end
 local n = load(KEYS[4])
 if type(n) == "table" and n.owner == ARGV[8] then
   n.owner = nil
@@ -239,6 +259,56 @@ end
 mark(rec, ARGV[3], ARGV[9])
 redis.call("SET", KEYS[1], cjson.encode(rec))
 return ARGV[9]
+`;
+
+// SEND_RECHECK. KEYS switch, sending. ARGV build, marker.
+// After the authorization reply, before the broadcast: if the switch closed
+// meanwhile, revoke the marker and do not send.
+export const SEND_RECHECK = LIB + `
+-- script: SEND_RECHECK
+if gateOpen(KEYS[1], ARGV[1]) then return "ok" end
+redis.call("SREM", KEYS[2], ARGV[2])
+return "paused"
+`;
+
+// PROGRESS. KEYS progress, switch. ARGV taskId, maxCounted, build.
+// P6: a proof counts toward an unlock only while the switch is open for this
+// build. A paused or mismatched switch writes nothing. Returns {before, after}.
+export const PROGRESS = LIB + `
+-- script: PROGRESS
+if not gateOpen(KEYS[2], ARGV[3]) then return "paused" end
+local before = redis.call("SCARD", KEYS[1])
+if before < tonumber(ARGV[2]) then redis.call("SADD", KEYS[1], ARGV[1]) end
+return { before, redis.call("SCARD", KEYS[1]) }
+`;
+
+// CLEANUP. KEYS retry, switch. ARGV build, members(json).
+// Removes queue entries of a settled payout, only while the switch is open.
+export const CLEANUP = LIB + `
+-- script: CLEANUP
+if not gateOpen(KEYS[2], ARGV[1]) then return "paused" end
+for _, m in ipairs(cjson.decode(ARGV[2])) do redis.call("SREM", KEYS[1], m) end
+return "ok"
+`;
+
+// EVENT_CLAIM. KEYS claim, switch. ARGV owner, ttlMs, build.
+// One replayer at a time per pending paid event, and none while paused.
+export const EVENT_CLAIM = LIB + `
+-- script: EVENT_CLAIM
+if not gateOpen(KEYS[2], ARGV[3]) then return "paused" end
+if redis.call("SET", KEYS[1], ARGV[1], "NX", "PX", tonumber(ARGV[2])) then return "ok" end
+return "busy"
+`;
+
+// EVENT_ACK. KEYS events, claim, switch. ARGV member, owner, build.
+// Acknowledges a delivered event only for the claim owner, while open.
+export const EVENT_ACK = LIB + `
+-- script: EVENT_ACK
+if redis.call("GET", KEYS[2]) ~= ARGV[2] then return "not_owner" end
+if not gateOpen(KEYS[3], ARGV[3]) then return "paused" end
+redis.call("SREM", KEYS[1], ARGV[1])
+redis.call("UNLINK", KEYS[2])
+return "ok"
 `;
 
 // ---------- chain side ----------

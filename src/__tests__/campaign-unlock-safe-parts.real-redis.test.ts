@@ -71,6 +71,8 @@ const label = (c: string[]) => {
   const op = String(c[0]).toLowerCase();
   if (op !== "eval") return `${op} ${String(c[1]).split(":").slice(-2)[0]}`;
   const s = c[1];
+  const named = /-- script: ([A-Z_]+)/.exec(s);
+  if (named) return named[1];
   if (s.includes("rec.leaseOwner = ARGV[1]")) return "ACQUIRE";
   if (s.includes('"DEL"')) return "RELEASE";
   if (s.includes('"no_nonce_record"')) return "CLAIM";
@@ -341,15 +343,18 @@ describeRedis("P6 gate for replacement builds", () => {
       expect(chain.broadcasts).toBe(0);
     }
   });
-  it("G10 RULING NEEDED: a helper held while paused reaches payout with a later proof after opening", async () => {
-    // Pins today's behaviour for review. Oscar's NO, ONLY NEW ONES is met for
-    // queueing (G5). Whether a later proof may pay this helper is not decided.
+  it("G10 RULING NEEDED: a proof during the hold counts for nothing; a later proof after opening counts and pays", async () => {
+    // Pins today's behaviour for review. Since review 4 finding 1 a paused
+    // proof writes no progress, so the helper is not held anywhere. Oscar's
+    // NO, ONLY NEW ONES is met for queueing (G5). Whether a new proof after
+    // opening may pay this helper is not decided.
     await pauseSwitch();
-    await fresh.recordCampaignCompletion(task());
+    expect(await fresh.recordCampaignCompletion(task())).toEqual({ counted: false, unlockTx: null });
+    expect(await raw("SCARD", K("progress"))).toBe(0);
     await openSwitch();
     const r = await fresh.recordCampaignCompletion(task());
-    expect(r.counted).toBe(false); // the later proof does not count as progress
-    expect(r.unlockTx).toBe(chain.txs[0].hash); // but it does reach the payout
+    expect(r.counted).toBe(true);
+    expect(r.unlockTx).toBe(chain.txs[0].hash);
   });
 });
 
@@ -566,6 +571,13 @@ describeRedis("unchanged behaviour, moved from the unit suite to real Redis", ()
     expect(chain.txs.filter((t) => t.status === "success").length).toBe(5);
     expect(await raw("GET", `unlock:${C}:paidCount`)).toBe("5");
   });
+  it("U6 progress counts distinct tasks and caps at maxCountedPerUser", async () => {
+    const { getCampaign } = await import("@/lib/campaigns");
+    const max = getCampaign(C)!.unlock!.maxCountedPerUser;
+    for (let i = 0; i < max + 3; i++) await fresh.recordCampaignCompletion(task());
+    expect(Number(await raw("SCARD", K("progress")))).toBe(max);
+    expect([paidTo(), distinctBroadcasts()]).toEqual([1, 1]);
+  });
   it("U5 every Redis step failing before or after its write never sends twice", async () => {
     await pay();
     const steps = [...seen];
@@ -616,6 +628,152 @@ describeRedis("not built (P1, P5): held, with zero double sends", () => {
     await raw("SET", K("state"), JSON.stringify({ reserved: true, paid: false, payTx: "0x" + "77".repeat(32) }));
     await raw("SADD", "unlock:retry", `${C}|${W}`);
     await cron(); await pay();
+    expect(chain.broadcasts).toBe(0);
+    // Review 4 finding 4: held on purpose. The base settled this row from its
+    // saved receipt alone; it stays unpaid and queued until a legacy exit
+    // with final, canonical evidence is defined and reviewed.
+    expect((await json(K("state"))).paid).toBe(false);
+    expect(await raw("SMEMBERS", "unlock:retry")).toEqual([`${C}|${W}`]);
+  });
+});
+
+// ---------- review 4 blocking findings, reproduced first ----------
+const unlockStorage = async () => {
+  const keys = ((await raw("KEYS", "unlock:*")) as string[]).sort();
+  return JSON.stringify(await Promise.all(keys.map(async (key) => [key, await raw("DUMP", key)])));
+};
+const setGate = (mode: "paused" | "wrong build") => mode === "paused" ? pauseSwitch() : openSwitch("other-build");
+
+describeRedis("review 4 finding 1: a paused or wrong-build writer writes nothing", () => {
+  it.each(["paused", "wrong build"] as const)("C1 %s proof leaves every unlock key unchanged", async (mode) => {
+    await setGate(mode);
+    const before = await unlockStorage();
+    const r = await fresh.recordCampaignCompletion(task());
+    expect(r).toEqual({ counted: false, unlockTx: null });
+    expect(chain.broadcasts).toBe(0);
+    expect(await raw("SCARD", K("progress"))).toBe(0);
+    expect((await unlockStorage()) === before).toBe(true);
+  });
+  it.each(["paused", "wrong build"] as const)("C2 %s retry leaves a reserved attempt and a pending event unchanged", async (mode) => {
+    hook = (c) => label(c) === "CLAIM" ? "before" : undefined;
+    await pay();
+    hook = () => {};
+    await raw("SADD", "unlock:events:pending", `${C}|${W2}|0x${"77".repeat(32)}`);
+    const generation = (await json(K("payout"))).generation;
+    await setGate(mode);
+    const before = await unlockStorage();
+    await cron(); await pay();
+    expect(chain.broadcasts).toBe(0);
+    expect((await json(K("payout"))).generation).toBe(generation);
+    expect(trackEvent).not.toHaveBeenCalled();
+    expect((await unlockStorage()) === before).toBe(true);
+  });
+  it.each(["paused", "wrong build"] as const)("C3 %s retry does not settle an in-flight payout", async (mode) => {
+    chain.finalLag = 50;
+    await pay();
+    expect(chain.broadcasts).toBe(1);
+    chain.finalLag = 0;
+    await setGate(mode);
+    const before = await unlockStorage();
+    await cron(); await pay();
+    expect(chain.broadcasts).toBe(1);
+    expect((await json(K("state"))).paid).toBe(false);
+    expect((await unlockStorage()) === before).toBe(true);
+    await openSwitch();
+    await cron();
+    expect((await json(K("state"))).paid).toBe(true);
+  });
+  it("C4 a pause after the send authorization, before its reply, prevents the send", async () => {
+    let paused = false;
+    afterApply = async (_c, step) => { if (step === "MARK_SEND" && !paused) { paused = true; await pauseSwitch(); } };
+    await pay();
+    expect(paused).toBe(true);
+    expect(chain.broadcasts).toBe(0);
+    expect(await raw("SCARD", `unlock:${C}:sending`)).toBe(0);
+    await openSwitch();
+    await cron();
+    expect([paidTo(), distinctBroadcasts()]).toEqual([1, 1]);
+  });
+  it("C5 the settled-row cleanup writes nothing while paused", async () => {
+    await pay();
+    await raw("SADD", "unlock:retry", `${C}|${W}`);
+    await pauseSwitch();
+    const before = await unlockStorage();
+    await cron(); await pay();
+    expect((await unlockStorage()) === before).toBe(true);
+    await openSwitch();
+    await cron();
+    expect(await raw("SCARD", "unlock:retry")).toBe(0);
+  });
+  it("C6 a pause is confirmed only after sends authorized before it have drained", async () => {
+    const { pauseStatus } = await import("@/lib/campaign-unlock");
+    let release!: () => void, inSend!: () => void;
+    const gate = new Promise<void>((r) => (release = r)), sending = new Promise<void>((r) => (inSend = r));
+    chain.finalLag = 50;
+    chain.onRaw = async (accept) => { inSend(); await gate; return accept(); };
+    const w = pay();
+    await sending;
+    await pauseSwitch();
+    const during = await pauseStatus(C);
+    release(); await w;
+    const after = await pauseStatus(C);
+    expect(during).toEqual({ open: false, inFlight: 1, confirmed: false });
+    expect(after).toEqual({ open: false, inFlight: 0, confirmed: true });
+    expect(chain.broadcasts).toBe(1);
+    await openSwitch();
+    expect((await pauseStatus(C)).confirmed).toBe(false);
+  });
+});
+
+describeRedis("review 4 finding 2: a paid event is recorded once per payout", () => {
+  it("D1 a failed delivery stays pending and is delivered once on recovery", async () => {
+    vi.mocked(trackEvent).mockRejectedValueOnce(new Error("test delivery failed"));
+    expect(await pay()).toMatch(/^0x[0-9a-f]{64}$/);
+    const pendingAfterFailure = await raw("SCARD", "unlock:events:pending");
+    await cron(); await cron();
+    expect(pendingAfterFailure).toBe(1);
+    expect(trackEvent).toHaveBeenCalledTimes(2);
+    expect(await raw("SCARD", "unlock:events:pending")).toBe(0);
+  });
+  it("D2 two overlapping replays deliver one pending event once", async () => {
+    let allow!: () => void, started!: () => void;
+    const wait = new Promise<void>((r) => (allow = r)), begun = new Promise<void>((r) => (started = r));
+    vi.mocked(trackEvent).mockImplementationOnce(async () => { started(); await wait; });
+    await raw("SADD", "unlock:events:pending", `${C}|${W}|0x${"77".repeat(32)}`);
+    const first = cron();
+    await begun;
+    try { await cron(); } finally { allow(); await first; }
+    expect(trackEvent).toHaveBeenCalledTimes(1);
+    expect(await raw("SCARD", "unlock:events:pending")).toBe(0);
+  });
+  it("D3 the tracked write is keyed by payout ID", async () => {
+    await pay();
+    expect(vi.mocked(trackEvent).mock.calls).toEqual([["unlock_paid", { campaignId: C, amount: 2 }, { once: `${C}|${W}` }]]);
+  });
+  it("D4 track.ts counts one payout once, however often it is replayed", async () => {
+    const real = await vi.importActual<typeof import("@/lib/track")>("@/lib/track");
+    for (let i = 0; i < 3; i++) await real.trackEvent("unlock_paid", { campaignId: C, amount: 2 }, { once: `${C}|${W}` });
+    await real.trackEvent("unlock_paid", { campaignId: C, amount: 2 }, { once: `${C}|${W2}` });
+    expect(await raw("HGET", "events:counts", "unlock_paid")).toBe("2");
+    expect(await raw("LLEN", "events:log")).toBe(2);
+  });
+});
+
+describeRedis("review 4 finding 3: a failed claim logs no signed bytes", () => {
+  it("L1 no logged argument carries the signed bytes or the error object", async () => {
+    let signedBytes = "";
+    hook = (cmd) => {
+      if (label(cmd) !== "CLAIM") return;
+      signedBytes = cmd.find((a) => typeof a === "string" && /^0x[0-9a-f]{120,}$/i.test(a)) ?? "";
+      return "before";
+    };
+    await pay();
+    const calls = [...vi.mocked(console.error).mock.calls, ...vi.mocked(console.log).mock.calls];
+    const text = calls.flat().map((a) => a instanceof Error ? `${a.message} ${a.stack} ${JSON.stringify(a)}` : typeof a === "string" ? a : JSON.stringify(a)).join("\n");
+    expect(signedBytes.length > 0).toBe(true);
+    expect(calls.length > 0).toBe(true);
+    expect(text.includes(signedBytes.slice(2))).toBe(false);
+    expect(calls.flat().some((a) => a instanceof Error)).toBe(false);
     expect(chain.broadcasts).toBe(0);
   });
 });
