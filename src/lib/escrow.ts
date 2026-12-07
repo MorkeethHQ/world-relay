@@ -190,11 +190,29 @@ function getWalletClient() {
   return { client: createWalletClient({ account, chain: worldchain, transport: http(RPC_URL) }), account };
 }
 
-// The payout signer (relayer) + public client, for the other real-money path
-// (campaign unlock, src/lib/campaign-unlock.ts). Same key, same discipline.
+// The campaign payout signer + public client (src/lib/campaign-unlock.ts).
+// Payouts sign with their OWN wallet, FAVOUR_PAYOUT_WALLET_KEY (Oscar, 7 Dec
+// 2026, card favour8-own-wallet-7dec: YES, OWN WALLET). The escrow key above
+// keeps escrow, sweeps and the proxy upgrade; it never signs a payout, so an
+// escrow send can no longer freeze a helper's payout nonce.
+// Fails closed: no payout key, an unreadable key, or a payout key that is the
+// escrow wallet each return null, and no payout is reserved or signed.
 export function getPayoutClients() {
-  const wallet = getWalletClient();
-  if (!wallet) return null;
+  const raw = process.env.FAVOUR_PAYOUT_WALLET_KEY?.trim();
+  if (!raw) return null;
+  let account: ReturnType<typeof privateKeyToAccount>;
+  try {
+    account = privateKeyToAccount((raw.startsWith("0x") ? raw : `0x${raw}`) as `0x${string}`);
+  } catch {
+    console.error("[Payout] FAVOUR_PAYOUT_WALLET_KEY is not a valid key: payouts held");
+    return null;
+  }
+  const escrow = getWalletClient();
+  if (escrow && escrow.account.address.toLowerCase() === account.address.toLowerCase()) {
+    console.error("[Payout] Payout wallet is the escrow wallet: payouts held");
+    return null;
+  }
+  const wallet = { client: createWalletClient({ account, chain: worldchain, transport: http(RPC_URL) }), account };
   return { wallet, pub: getPublicClient() };
 }
 

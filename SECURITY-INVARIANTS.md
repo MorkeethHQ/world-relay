@@ -247,6 +247,9 @@ mechanically blocks the easy-to-regress ones.
    the transfer; the payout tx hash is persisted BEFORE awaiting its receipt; `paid`
    flips only on a confirmed success receipt; unresolved broadcasts back off (never
    re-send); failures land in `unlock:retry`, drained by the reconcile cron.
+   Payouts sign ONLY with `FAVOUR_PAYOUT_WALLET_KEY`, never with the escrow key
+   `XMTP_WALLET_KEY`; a missing key, or a payout key that is the escrow wallet,
+   holds every payout (`getPayoutClients`, test `payout-wallet.test.ts`).
 
 ## Review method for any money/identity/reward change
 
