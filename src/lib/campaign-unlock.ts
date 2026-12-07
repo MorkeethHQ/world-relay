@@ -1,10 +1,16 @@
-import { campaignPayoutsHeld } from "./campaign-payout-hold";
+import { randomUUID } from "node:crypto";
 import { parseUnits } from "viem";
 import type { Task } from "./types";
 import { getCampaign } from "./campaigns";
 import { getRedis } from "./redis";
 import { getPayoutClients, USDC_ADDRESS } from "./escrow";
 import { trackEvent } from "./track";
+import {
+  ACQUIRE_LEASE, CLAIM, CLEANUP, EVENT_ACK, EVENT_CLAIM, FINALIZE, MARK_SEND, PROGRESS,
+  RECORD_SEND_RESULT, RELEASE_LEASE, RESERVE, SEND_RECHECK,
+  readFinalEvidence, signTransfer, unlockKeys,
+  type EvidenceClient, type PayoutRecord, type PayoutTerms, type SigningWallet,
+} from "./unlock-payout-safety";
 
 // Campaign-unlock mechanic (spec: vault campaign-unlock-mechanic.md, decided
 // Jul 5: threshold unlock, off-chain MVP, Orb is the key).
@@ -12,19 +18,31 @@ import { trackEvent } from "./track";
 // Money invariants honored here (SECURITY-INVARIANTS.md):
 // - Cash unlocks ONLY through the clean gate: AI verdict "pass" + Orb-verified
 //   claimant + threshold of counted completions. Flags and non-Orb never count.
-// - Paid means settled: the payout tx hash is persisted BEFORE awaiting the
-//   receipt (a timeout must not lose a broadcast tx), and `paid` flips true only
-//   on a confirmed success receipt. A hashless or reverted attempt is held
-//   for reconciliation, with its original identity intact.
-// - The pot is a HARD cap enforced by slot reservation BEFORE the transfer is
-//   sent, so concurrent unlocks cannot overdraw it.
+// - Payouts start paused (P6). Only an operator-set switch per campaign, naming
+//   the running build, lets a build write anything that changes payout state:
+//   progress, lease, reservation, claim, send, send result, settlement, queue
+//   cleanup and paid-event acknowledgement. A paused build writes nothing
+//   else, except three releases of its own: its send marker once a send is
+//   over (the drain), its payout lease and its paid-event claim.
+// - A pause is confirmed (pauseStatus) only when the switch is closed and every
+//   send authorized before it has finished.
+// - Every lifecycle write is fenced by payout ID, attempt ID, generation, state
+//   and action (P3), and is safe to replay after a lost reply.
+// - The transfer is signed for a nonce taken from the relayer nonce record,
+//   and the bytes, hash and nonce are committed before any broadcast (P2).
+// - Paid means final: a final success receipt with the exact Transfer event
+//   (P4). Reverts and unknown results are held. Nothing resends with a new nonce.
+// - The pot is a HARD cap enforced by slot reservation BEFORE signing.
 //
-// Redis keys:
+// Redis keys (see unlock-payout-safety.ts for the full list):
 //   unlock:{campaignId}:progress:{wallet}  counted clean completions (capped)
-//   unlock:{campaignId}:state:{wallet}     {reserved, payTx, paid}
+//   unlock:{campaignId}:state:{wallet}     {reserved, payTx, paid}; old workers read it
 //   unlock:{campaignId}:paidCount          reserved slots (pot accounting)
-//   unlock:{campaignId}:attempt:{wallet}  durable, unique broadcast reservation and hash
-//   unlock:retry                           set of "{campaignId}|{wallet}" needing reconciliation
+//   unlock:{campaignId}:payout:{wallet}    fenced payout record
+//   unlock:{campaignId}:writer             operator switch {open, build}
+//   unlock:{campaignId}:sending            send authorizations not yet finished
+//   unlock:relayer:{chainId}:{sender}      nonce record {next, owner, block}
+//   unlock:retry                           set of "{campaignId}|{wallet}" in flight
 
 export type UnlockState = {
   reserved: boolean;
@@ -32,59 +50,13 @@ export type UnlockState = {
   paid: boolean;
 };
 
-export type PayoutResult = { hash: string; confirm: () => Promise<boolean> };
-export type PayoutSender = (recipient: `0x${string}`, amountUsdc: number) => Promise<PayoutResult | null>;
-
-type PayoutAttempt = {
-  campaignId: string;
-  recipient: string;
-  sender: string | null;
-  token: string;
-  chainId: number;
-  amountUnits: string;
-  createdAt: string;
-  hash: string | null;
+export type UnlockOptions = {
+  // The build that is running. Defaults to the platform deployment ID. A
+  // missing value denies every payout write (P6).
+  buildId?: string;
+  // Queue members to remove on a terminal write (the exact cron entry).
+  retryMembers?: string[];
 };
-
-const USDC_TRANSFER_ABI = [{
-  name: "transfer",
-  type: "function",
-  stateMutability: "nonpayable",
-  inputs: [{ name: "to", type: "address" }, { name: "amount", type: "uint256" }],
-  outputs: [{ name: "", type: "bool" }],
-}] as const;
-
-async function defaultSendPayout(
-  clients: NonNullable<ReturnType<typeof getPayoutClients>>,
-  recipient: `0x${string}`,
-  amountUsdc: number,
-): Promise<PayoutResult> {
-  const hash = await clients.wallet.client.writeContract({
-    address: USDC_ADDRESS,
-    abi: USDC_TRANSFER_ABI,
-    functionName: "transfer",
-    args: [recipient, parseUnits(amountUsdc.toString(), 6)],
-  });
-  return {
-    hash,
-    confirm: async () => {
-      const receipt = await clients.pub.waitForTransactionReceipt({ hash });
-      return receipt.transactionHash === hash && receipt.status === "success";
-    },
-  };
-}
-
-async function resolveTxOnChain(hash: string): Promise<"success" | "reverted" | "unknown"> {
-  const clients = getPayoutClients();
-  if (!clients) return "unknown";
-  try {
-    const rcpt = await clients.pub.getTransactionReceipt({ hash: hash as `0x${string}` });
-    if (rcpt.transactionHash !== hash) return "unknown";
-    return rcpt.status === "success" ? "success" : "reverted";
-  } catch {
-    return "unknown";
-  }
-}
 
 function stateKey(campaignId: string, wallet: string) {
   return `unlock:${campaignId}:state:${wallet.toLowerCase()}`;
@@ -106,13 +78,6 @@ async function loadState(campaignId: string, wallet: string): Promise<UnlockStat
   const raw = await redis.get(stateKey(campaignId, wallet));
   if (!raw) return empty;
   return typeof raw === "string" ? (JSON.parse(raw) as UnlockState) : (raw as UnlockState);
-}
-
-async function saveState(campaignId: string, wallet: string, state: UnlockState): Promise<void> {
-  const redis = getRedis();
-  if (!redis || !await redis.set(stateKey(campaignId, wallet), JSON.stringify(state))) {
-    throw new Error("Unlock state could not be saved");
-  }
 }
 
 export async function getUnlockProgress(campaignId: string, wallet: string): Promise<{
@@ -146,7 +111,7 @@ export async function getUnlockProgress(campaignId: string, wallet: string): Pro
 // payout if the threshold is reached. Never throws to the caller.
 export async function recordCampaignCompletion(
   task: Task,
-  sendPayout?: PayoutSender
+  options: UnlockOptions = {}
 ): Promise<{ counted: boolean; unlockTx: string | null }> {
   const none = { counted: false, unlockTx: null };
   const campaignId = task.campaignId;
@@ -163,111 +128,243 @@ export async function recordCampaignCompletion(
   const redis = getRedis();
   if (!redis) return none;
 
-  // Count DISTINCT tasks, capped at maxCountedPerUser. sadd is idempotent, so
-  // repeating the same (multi-completion) task never advances progress.
-  const current = Number((await redis.scard(progressKey(campaignId, wallet))) || 0);
-  let progress = current;
-  if (current < campaign.unlock.maxCountedPerUser) {
-    await redis.sadd(progressKey(campaignId, wallet), task.id);
-    progress = Number((await redis.scard(progressKey(campaignId, wallet))) || 0);
+  // Count DISTINCT tasks, capped at maxCountedPerUser, in one write that also
+  // checks the P6 switch. sadd is idempotent, so repeating the same
+  // (multi-completion) task never advances progress. While payouts are paused,
+  // or the switch names another build, the proof counts for nothing here.
+  let current: number, progress: number;
+  try {
+    const res = await redis.eval(PROGRESS,
+      [progressKey(campaignId, wallet), unlockKeys.writerSwitch(campaignId)],
+      [task.id, campaign.unlock.maxCountedPerUser, currentBuildId(options)]);
+    if (!Array.isArray(res)) return none;
+    [current, progress] = res.map(Number);
+  } catch {
+    console.error(`[Unlock] Progress not recorded in ${campaignId}: store_error`);
+    return none;
   }
 
   if (progress < campaign.unlock.unlockThreshold) return { counted: progress > current, unlockTx: null };
 
-  const unlockTx = await tryUnlockPayout(campaignId, wallet, sendPayout);
+  const unlockTx = await tryUnlockPayout(campaignId, wallet, options);
   return { counted: progress > current, unlockTx };
 }
 
-// A durable SET NX owns the only broadcast. An expired process or lost reply
-// cannot make another worker the sender. The retry job only reconciles an
-// existing attempt when its exact transaction hash is available.
+const LEASE_MS = 60_000;
+const USDC_DECIMALS = 6;
+const WORLD_CHAIN_ID = 480;
+
+function currentBuildId(options: UnlockOptions): string {
+  return options.buildId ?? process.env.VERCEL_DEPLOYMENT_ID ?? "";
+}
+
+function parseJson<T>(raw: unknown): T | null {
+  if (raw === null || raw === undefined) return null;
+  return (typeof raw === "string" ? JSON.parse(raw) : raw) as T;
+}
+
+// P6 confirmed pause. Read only: no build writes the switch. Confirmed means
+// the switch is closed and every send authorized while it was open has
+// finished. A marker left by a crashed send keeps the pause unconfirmed until
+// an operator checks that payout (fails towards unconfirmed).
+export async function pauseStatus(campaignId: string): Promise<{ open: boolean; inFlight: number; confirmed: boolean }> {
+  const redis = getRedis();
+  if (!redis) return { open: false, inFlight: 0, confirmed: false };
+  const s = parseJson<{ open?: unknown }>(await redis.get(unlockKeys.writerSwitch(campaignId)));
+  const open = !!s && s.open === true;
+  const inFlight = Number((await redis.scard(unlockKeys.sending(campaignId))) || 0);
+  return { open, inFlight, confirmed: !open && inFlight === 0 };
+}
+
+const EVENT_CLAIM_MS = 60_000;
+
+// Pending member: "{campaignId}|{wallet}|{hash}". The payout ID is the first
+// two parts. track.ts records the event at most once per payout ID, so a
+// replay after a lost acknowledgement does not count it again. The pending
+// entry is removed only after that write succeeded, by the replayer that
+// claimed it, while the switch is open.
+async function deliverPaidEvent(member: string, buildId: string): Promise<void> {
+  const redis = getRedis();
+  if (!redis) return;
+  const [campaignId, wallet] = member.split("|");
+  if (!campaignId || !wallet) return;
+  const switchKey = unlockKeys.writerSwitch(campaignId);
+  const claimKey = unlockKeys.eventClaim(member);
+  const owner = randomUUID();
+  if (await redis.eval(EVENT_CLAIM, [claimKey, switchKey], [owner, EVENT_CLAIM_MS, buildId]) !== "ok") return;
+  try {
+    const amount = getCampaign(campaignId)?.unlock?.unlockAmount ?? 0;
+    await trackEvent("unlock_paid", { campaignId, amount }, { once: `${campaignId}|${wallet}` });
+  } catch {
+    console.error(`[Unlock] Paid event not recorded in ${campaignId}: kept pending`);
+    await redis.eval(RELEASE_LEASE, [claimKey], [owner]).catch(() => {});
+    return;
+  }
+  await redis.eval(EVENT_ACK, [unlockKeys.events, claimKey, switchKey], [member, owner, buildId]);
+}
+
+// One pass over a payout. Each step is one fenced, atomic, replay-safe write.
+// Payout worker: reserve, sign and claim. Recovery: broadcast the committed
+// bytes and settle only on final evidence. Nothing here retries with a fresh
+// nonce, rebinds terms, refunds or exits an old reservation (P1, P5: not built).
 export async function tryUnlockPayout(
   campaignId: string,
   wallet: string,
-  sendPayout?: PayoutSender
+  options: UnlockOptions = {}
 ): Promise<string | null> {
   const campaign = getCampaign(campaignId);
   const redis = getRedis();
   if (!campaign?.unlock || !redis || !/^0x[0-9a-f]{40}$/i.test(wallet)) return null;
 
-  const recipient = wallet.toLowerCase() as `0x${string}`;
-  const amount = campaign.unlock.unlockAmount;
-  const key = `unlock:${campaignId}:attempt:${recipient}`;
-  const retry = `${campaignId}|${recipient}`;
-  const settle = async (hash: string) => {
-    await saveState(campaignId, recipient, { reserved: true, paid: true, payTx: hash });
-    await redis.srem("unlock:retry", retry);
-    return hash;
-  };
+  const recipient = wallet.toLowerCase();
+  const payoutId = `${campaignId}|${recipient}`;
+  const recordKey = unlockKeys.record(campaignId, recipient);
+  const leaseKey = unlockKeys.lease(campaignId, recipient);
+  const oldStateKey = unlockKeys.state(campaignId, recipient);
+  const switchKey = unlockKeys.writerSwitch(campaignId);
+  const buildId = currentBuildId(options);
+  const members = [...new Set([payoutId, ...(options.retryMembers ?? [])])];
 
+  const sendingKey = unlockKeys.sending(campaignId);
+
+  const before = parseJson<PayoutRecord>(await redis.get(recordKey));
+  if (before?.state === "settled") {
+    // Queue cleanup is a payout write too: refused while paused.
+    await redis.eval(CLEANUP, [unlockKeys.retry, switchKey], [buildId, JSON.stringify(members)]).catch(() => null);
+    return before.settledHash ?? null;
+  }
+  if (before?.state === "needs_reconciliation") return null;
+
+  const owner = randomUUID();
+  let generation = -1;
   try {
-    const state = await loadState(campaignId, recipient);
-    if (state.paid) {
-      await redis.srem("unlock:retry", retry);
-      return state.payTx;
-    }
+    // P6: a paused or mismatched switch denies the lease, so nothing below runs.
+    generation = Number(await redis.eval(ACQUIRE_LEASE, [leaseKey, recordKey, switchKey], [owner, LEASE_MS, payoutId, buildId]));
+    if (generation < 1) return null;
+    const gen = String(generation);
+    const op = () => randomUUID();
 
-    const raw = await redis.get<PayoutAttempt | string>(key);
-    const existing = typeof raw === "string" ? JSON.parse(raw) as PayoutAttempt : raw;
-    const knownHash = existing?.hash ?? state.payTx;
-    if (knownHash) {
-      return await resolveTxOnChain(knownHash) === "success" ? await settle(knownHash) : null;
-    }
-    // An older reserved row with no hash may have been broadcast before this version.
-    if (existing || state.reserved) return null;
+    for (let step = 0; step < 6; step++) {
+      const rec = parseJson<PayoutRecord>(await redis.get(recordKey));
+      if (!rec || rec.generation !== generation) return null;
+      const attemptId = rec.attemptId ?? "";
 
-    if (campaignPayoutsHeld) return null;
-    const clients = sendPayout ? null : getPayoutClients();
-    const submit = sendPayout ?? (clients && ((to, usd) => defaultSendPayout(clients, to, usd)));
-    if (!submit) {
-      await redis.sadd("unlock:retry", retry);
+      if (rec.state === "not_claimed") {
+        const clients = getPayoutClients();
+        if (!clients) return null; // no signer: nothing is reserved or queued
+        const amountUnits = parseUnits(campaign.unlock.unlockAmount.toString(), USDC_DECIMALS).toString();
+        const terms: PayoutTerms = {
+          chainId: WORLD_CHAIN_ID, token: USDC_ADDRESS.toLowerCase(), recipient,
+          amountUnits, sender: clients.wallet.account.address.toLowerCase(),
+        };
+        const maxCount = Number(parseUnits(campaign.unlock.pot.toString(), USDC_DECIMALS) / BigInt(amountUnits));
+        const res = await redis.eval(RESERVE,
+          [recordKey, oldStateKey, unlockKeys.paidCount(campaignId), unlockKeys.retry, switchKey],
+          [payoutId, gen, op(), randomUUID(), JSON.stringify(terms), maxCount, payoutId, buildId]);
+        if (res !== "ok") return null;
+        continue;
+      }
+
+      if (rec.state === "reserved_unsigned") {
+        const clients = getPayoutClients();
+        const terms = rec.terms;
+        if (!clients || !terms) return null;
+        const sender = clients.wallet.account.address.toLowerCase();
+        if (sender !== terms.sender) return null; // signer change: P5, held
+        const nonceKey = unlockKeys.nonce(terms.chainId, sender);
+        const nrec = parseJson<{ next?: number; owner?: string; block?: unknown }>(await redis.get(nonceKey));
+        if (!nrec || typeof nrec.next !== "number" || nrec.owner || nrec.block) return null;
+        const observed = await clients.pub.getTransactionCount({ address: sender as `0x${string}`, blockTag: "finalized" });
+        // May throw before anything is sent (gas estimation, empty relayer).
+        // The attempt stays unsigned and in the queue for the next pass.
+        const signed = await signTransfer(clients.wallet as unknown as SigningWallet, terms, nrec.next);
+        const res = await redis.eval(CLAIM,
+          [recordKey, nonceKey, switchKey, unlockKeys.escalations],
+          [payoutId, gen, op(), attemptId, nrec.next, signed.raw, signed.hash, observed, buildId, sender, `${payoutId}|${attemptId}`]);
+        if (res !== "ok") return null; // uncommitted bytes are discarded
+        continue;
+      }
+
+      if (rec.state === "signed" || rec.state === "broadcast_unresolved") {
+        const clients = getPayoutClients();
+        if (!clients || !rec.terms || !rec.signed) return null;
+        const pub = clients.pub as unknown as EvidenceClient;
+        const nonceKey = unlockKeys.nonce(rec.terms.chainId, rec.signed.sender);
+        const finalize = async (hash: string, outcome: "settled" | "reverted") => redis.eval(FINALIZE,
+          [recordKey, oldStateKey, unlockKeys.retry, nonceKey, unlockKeys.events, switchKey, sendingKey],
+          [payoutId, gen, op(), attemptId, hash, JSON.stringify(members), `${payoutId}|${hash}`, `${payoutId}|${attemptId}`, outcome, buildId]);
+        const check = async (): Promise<string | null | undefined> => {
+          for (const hash of rec.candidates ?? []) {
+            const evidence = await readFinalEvidence(pub, hash, rec.terms!);
+            if (evidence === "final_success") {
+              if (await finalize(hash, "settled") !== "settled") return null;
+              await deliverPaidEvent(`${payoutId}|${hash}`, buildId);
+              return hash;
+            }
+            if (evidence === "final_revert") {
+              await finalize(hash, "reverted");
+              return null;
+            }
+          }
+          return undefined;
+        };
+        if (rec.state === "broadcast_unresolved") {
+          const decided = await check();
+          if (decided !== undefined) return decided;
+        }
+        // Broadcast only the committed bytes, after P6 passes again. The
+        // authorization adds a send marker; the switch is checked once more
+        // after its reply, and a closed switch revokes the marker unsent.
+        const sendOp = op();
+        const marker = `${payoutId}|${sendOp}`;
+        if (await redis.eval(MARK_SEND, [recordKey, switchKey, sendingKey], [payoutId, gen, sendOp, attemptId, buildId, marker]) !== "ok") return null;
+        if (await redis.eval(SEND_RECHECK, [switchKey, sendingKey], [buildId, marker]) !== "ok") return null;
+        let result = "accepted";
+        try {
+          await pub.sendRawTransaction({ serializedTransaction: rec.signed.raw as `0x${string}` });
+        } catch (err) {
+          // "already known", a lost reply or a dropped socket: the evidence decides.
+          result = `error:${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`;
+        }
+        // Always clears the marker (the send is over); appends only while open.
+        await redis.eval(RECORD_SEND_RESULT, [recordKey, switchKey, sendingKey],
+          [payoutId, gen, op(), attemptId, sendOp, result, buildId, marker]).catch(() => null);
+        const decided = await check();
+        return decided ?? null;
+      }
       return null;
     }
-
-    const attempt: PayoutAttempt = {
-      campaignId, recipient, sender: clients?.wallet.account.address ?? null,
-      token: USDC_ADDRESS, chainId: 480, amountUnits: parseUnits(amount.toString(), 6).toString(),
-      createdAt: new Date().toISOString(), hash: null,
-    };
-    await redis.sadd("unlock:retry", retry);
-    if (!await redis.set(key, JSON.stringify(attempt), { nx: true })) return null;
-
-    const reservedCount = await redis.incr(paidCountKey(campaignId));
-    if (reservedCount * amount > campaign.unlock.pot) {
-      await redis.decr(paidCountKey(campaignId));
-      await redis.srem("unlock:retry", retry);
-      // The reservation owner has not attempted a broadcast.
-      await redis.del(key);
-      return null;
-    }
-    await saveState(campaignId, recipient, { reserved: true, paid: false, payTx: null });
-
-    const result = await submit(recipient, amount);
-    if (!result) return null;
-    if (!await redis.set(key, JSON.stringify({ ...attempt, hash: result.hash }))) return null;
-    if (!await result.confirm()) return null;
-
-    const paid = await settle(result.hash);
-    trackEvent("unlock_paid", { campaignId, amount }).catch(() => {});
-    return paid;
-  } catch (err) {
-    console.error(`[Unlock] Payout requires reconciliation for ${campaignId}`, err);
     return null;
+  } catch {
+    // A fixed reason only. Store and node errors can quote command arguments,
+    // which include the signed transfer bytes (review 4, finding 3).
+    console.error(`[Unlock] Payout held for reconciliation in ${campaignId}: step_failed`);
+    return null;
+  } finally {
+    if (generation >= 1) await redis.eval(RELEASE_LEASE, [leaseKey], [owner]).catch(() => {});
   }
 }
 
-// The cron reconciles prior broadcasts. A durable hashless attempt is held.
+// The cron. It replays undelivered unlock_paid events, then passes over each
+// queued payout. It never creates a queue entry, so a helper who qualified
+// while payouts were held is not queued here.
 export async function retryPendingUnlocks(
-  sendPayout?: PayoutSender
+  options: UnlockOptions = {}
 ): Promise<{ retried: number; settled: number }> {
   const redis = getRedis();
   if (!redis) return { retried: 0, settled: 0 };
-  const entries = ((await redis.smembers("unlock:retry")) || []) as string[];
+  const buildId = currentBuildId(options);
+  for (const member of ((await redis.smembers(unlockKeys.events)) || []) as string[]) {
+    await deliverPaidEvent(member, buildId).catch(() => {
+      console.error("[Unlock] Paid event replay failed: kept pending");
+    });
+  }
+  const entries = ((await redis.smembers(unlockKeys.retry)) || []) as string[];
   let settled = 0;
   for (const entry of entries) {
     const [campaignId, wallet] = entry.split("|");
     if (!campaignId || !wallet) continue;
-    const tx = await tryUnlockPayout(campaignId, wallet, sendPayout);
+    const tx = await tryUnlockPayout(campaignId, wallet, { ...options, retryMembers: [entry] });
     if (tx) settled++;
   }
   return { retried: entries.length, settled };

@@ -19,7 +19,11 @@ function getAgentWalletKey(agentId: string): string | null {
   return process.env[envKey] || null;
 }
 
-// Only a verified session or agent API key authenticates a listing.
+// A browser call from the app proves itself with the signed session cookie
+// (lib/session.ts, HMAC over the wallet and expiry). Origin and Referer are not
+// proof: any script outside a browser can set both to the site's own host, so a
+// host match let a caller with no key and no session read this list at the
+// signed-in tier (FAVOURSEC28, 28 Nov 2026).
 function hasAppSession(req: NextRequest): boolean {
   return getAuthedAddress(req, Date.now()) !== null;
 }

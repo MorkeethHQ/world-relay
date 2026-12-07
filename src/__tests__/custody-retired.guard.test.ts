@@ -137,9 +137,12 @@ describe("what retirement must NOT have broken", () => {
   it("still pays real USDC through the campaign unlock", () => {
     // This is a direct ERC-20 transfer from the relayer, not custody. It is the
     // rail real users have actually been paid on, and it must survive.
+    // The signed transfer moved to unlock-payout-safety.ts (safe parts, 1 Dec).
     const src = read("src", "lib", "campaign-unlock.ts");
-    expect(src).toMatch(/functionName: "transfer"/);
-    expect(src).not.toMatch(/custodyClosed|CUSTODY_RETIRED/);
+    const signer = read("src", "lib", "unlock-payout-safety.ts");
+    expect(src).toMatch(/signTransfer/);
+    expect(signer).toMatch(/functionName: "transfer"/);
+    for (const s of [src, signer]) expect(s).not.toMatch(/custodyClosed|CUSTODY_RETIRED/);
   });
 
   it("leaves points and predictions alone", () => {
