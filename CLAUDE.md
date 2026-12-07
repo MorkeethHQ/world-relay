@@ -9,7 +9,10 @@ through this now and people rely on it. Do not break it.**
   funds can enter the first-party escrow. The escrow-v2 reopen attempt was rolled
   back after INCIDENT 2026-07-31 (see `d5d648c`). Real money still moves via a
   plain ERC-20 `transfer` from the relayer wallet for campaign unlocks — not
-  custody, not a first-party contract.
+  custody, not a first-party contract. Since 8 Dec 2026 that transfer signs
+  with its own payout wallet, `FAVOUR_PAYOUT_WALLET_KEY`, never the relayer key
+  `XMTP_WALLET_KEY` (`getPayoutClients` in `src/lib/escrow.ts`). No payout key
+  means no payout.
 - Rebrand in progress: RELAY → FAVOUR (copy/name only — see "Brand" below)
 - **`.env.local` drifts from Vercel.** On 2026-09-03 the local `ANTHROPIC_API_KEY`
   returned 401 and `CRON_SECRET` was rejected by production while both worked
