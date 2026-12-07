@@ -125,7 +125,7 @@ async function main() {
   // 4. Funds check against the real relayer, before promising anything.
   const clients = getPayoutClients();
   if (!clients) {
-    console.error("ABORT: no payout clients (XMTP_WALLET_KEY missing).");
+    console.error("ABORT: no payout clients (FAVOUR_PAYOUT_WALLET_KEY missing, unreadable, or the escrow wallet).");
     process.exit(1);
   }
   const relayer = clients.wallet.account.address;

@@ -207,6 +207,22 @@ describe("invariant guards", () => {
     expect(body, "releaseEscrow must compare the on-chain claimant against the relayer").toMatch(/relayer[\s\S]*claimant|claimant[\s\S]*relayer/);
   });
 
+  it("Inv 8: campaign payouts sign only with their own wallet, never the escrow key", () => {
+    // Oscar, 7 Dec 2026: YES, OWN WALLET. A payout that signs with the escrow
+    // key can freeze behind an escrow send, and puts the proxy upgrade key on
+    // every daily payout. getPayoutClients must read only the payout key and
+    // refuse a payout key that is the escrow wallet.
+    const f = files.find((p) => p.endsWith(join("lib", "escrow.ts")));
+    expect(f, "escrow.ts not found").toBeTruthy();
+    const s = read(f!);
+    const start = s.indexOf("export function getPayoutClients");
+    expect(start, "getPayoutClients not found").toBeGreaterThanOrEqual(0);
+    const body = s.slice(start, s.indexOf("\n}", start) + 2);
+    expect(body, "payouts must read FAVOUR_PAYOUT_WALLET_KEY").toMatch(/process\.env\.FAVOUR_PAYOUT_WALLET_KEY/);
+    expect(body, "payouts must never read the escrow key").not.toMatch(/XMTP_WALLET_KEY|getSignerKey|RP_SIGNING_KEY/);
+    expect(body, "payouts must refuse a payout key that is the escrow wallet").toMatch(/escrow[\s\S]*address[\s\S]*===[\s\S]*address/);
+  });
+
   it("Inv 5: feedback-tasks route gates unverified point minting (ownership + daily earn cap)", () => {
     // The endpoint awards points off a public `address` with no proof; without a
     // gate it minted ~120 pts/day/wallet across templates. It must enforce session
