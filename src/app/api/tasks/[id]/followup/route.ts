@@ -59,12 +59,10 @@ export async function POST(
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].sender === "relay-bot" && !!question && messages[i].text.includes(question)) { followUpIndex = i; break; }
   }
-  // An old claim's question can survive on the current proof even if the
-  // original chat line is untagged. Only new claim-scoped replies can answer it.
-  const legacyQuestion = followUpIndex < 0 && !task.claimId && !!question;
-  const after = legacyQuestion
-    ? messages.filter((message) => message.claimId === claimTag(task))
-    : followUpIndex < 0 ? [] : messages.slice(followUpIndex + 1);
+  if (followUpIndex < 0 && !task.claimId) {
+    return NextResponse.json({ error: "This older follow-up cannot be matched to the current proof. Please submit your proof again." }, { status: 409 });
+  }
+  const after = followUpIndex < 0 ? [] : messages.slice(followUpIndex + 1);
   const holder = task.claimant?.toLowerCase();
   const replied = after.some((m) => !!holder && typeof m.sender === "string" && m.sender.toLowerCase() === holder && m.text.trim().length > 0);
   const threadAfterFollowUp = after
@@ -83,7 +81,7 @@ export async function POST(
   const result = await evaluateFollowUp(
     task,
     proofBase64Array,
-    legacyQuestion ? `[RELAY]: ${question}\n${threadAfterFollowUp}` : threadAfterFollowUp,
+    threadAfterFollowUp,
     {
       reasoning: task.verificationResult?.reasoning || "",
       confidence: task.aiFollowUp.initialConfidence,

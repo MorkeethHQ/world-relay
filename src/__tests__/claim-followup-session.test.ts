@@ -131,15 +131,15 @@ describe("POST /api/tasks/[id]/followup", () => {
     return t.id;
   }
 
-  it("a legacy claim can answer the current question without reading the old thread", async () => {
+  it("a legacy reply without a visible current question cannot trigger a verdict", async () => {
     const id = await pendingFollowUp();
     const stored = (await getTask(id))!;
     stored.claimId = null;
     await mem.current!.client.set(`task:${id}`, JSON.stringify(stored));
     await addMessage(id, "relay-bot", "Earlier private helper question", null);
     await addMessage(id, CLAIMANT, "the current answer", claimTag(stored));
-    expect((await followup(id, CLAIMANT)).status).toBe(200);
-    expect((await getTask(id))?.verificationResult?.verdict).toBe("pass");
+    expect((await followup(id, CLAIMANT)).status).toBe(409);
+    expect(ai.followUpCalls).toBe(0);
   });
 
   it("applies a private Welcome follow-up without publishing a feed event", async () => {

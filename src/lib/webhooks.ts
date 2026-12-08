@@ -1,4 +1,5 @@
 import type { Task } from "./types";
+import { isHiddenTask } from "./task-visibility";
 
 type WebhookEvent =
   | "task.completed"
@@ -138,7 +139,7 @@ async function deliverWithRetries(
 }
 
 export async function fireWebhook(task: Task): Promise<WebhookResult | null> {
-  if (!task.callbackUrl) return null;
+  if (!task.callbackUrl || isHiddenTask(task)) return null;
   if (!isSafeUrl(task.callbackUrl)) return null;
 
   const event = resolveEvent(task);
