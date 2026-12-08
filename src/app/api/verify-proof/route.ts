@@ -913,6 +913,15 @@ export async function POST(req: NextRequest) {
 
   syncAndProcessMessages().catch(console.error);
 
+  // The allow list, seen by the session's wallet. Never the stored row: it
+  // holds callbackUrl, claimCode, the poster's wallet and the exact spot, and a
+  // failed proof has already dropped the submitter from the party (finding 7).
+  const apiTask = finalTask ? toApiTask(finalTask, getAuthedAddress(req, Date.now())) : null;
+  // The distance to the exact spot is for a party only. A stranger who chooses
+  // the coordinates could place the spot from a few replies, to 10 metres
+  // (FAVOUR12 round 2, finding 6).
+  const isParty = !!apiTask && (apiTask.isClaimant || apiTask.isOwnTask);
+
   return NextResponse.json({
     taskId,
     verification: result,
@@ -931,12 +940,9 @@ export async function POST(req: NextRequest) {
     locationVerified,
     pointsAwarded,
     streakBonus: streakBonusAwarded,
-    distanceKm: distanceKm !== null ? Math.round(distanceKm * 100) / 100 : null,
+    distanceKm: distanceKm !== null && isParty ? Math.round(distanceKm * 100) / 100 : null,
     nextRecurringTaskId,
-    // The allow list, seen by the session's wallet. Never the stored row: it
-    // holds callbackUrl, claimCode, the poster's wallet and the exact spot, and a
-    // failed proof has already dropped the submitter from the party (finding 7).
-    task: finalTask ? toApiTask(finalTask, getAuthedAddress(req, Date.now())) : null,
+    task: apiTask,
   });
   } finally {
     if (redis && verifyLock) {

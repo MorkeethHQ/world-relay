@@ -115,3 +115,22 @@ describe("verify-proof answers with the public task view, never the stored row",
     expect(body.task).not.toHaveProperty("claimCode");
   });
 });
+
+// FAVOUR12 round 2, finding 6. The reply gave the distance from the caller's
+// own coordinates to the exact spot, to 10 metres, even to a stranger whose
+// proof failed. A few replies could place the spot. It is now for a party only.
+describe("the distance to the exact spot is for a party only", () => {
+  it("a stranger's failed proof gets no distance", async () => {
+    seed();
+    const body = await (await submit({ lat: 48.86, lng: 2.35 })).json();
+    expect(body.verification.verdict).toBe("fail");
+    expect(body.distanceKm).toBeNull();
+  });
+  it("the helper who passed and holds the favour still sees it", async () => {
+    verdict.v = "pass";
+    seed();
+    const body = await (await submit({ lat: 48.86, lng: 2.35 })).json();
+    expect(body.task.isClaimant).toBe(true);
+    expect(typeof body.distanceKm).toBe("number");
+  });
+});
