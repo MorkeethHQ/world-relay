@@ -56,14 +56,18 @@ export async function getMessages(taskId: string): Promise<Message[]> {
 // message list, and a favour that reopens takes a new helper, who then read
 // the earlier helper's chat and the proof notes the bot echoes. The thread a
 // claimant reads, and the one the AI mediates, starts when the current claim
-// did. The poster still reads the whole list: every message was to them.
-// A row claimed before claimedAt existed has no start, so it is unchanged.
-export function scopeToClaim(messages: Message[], task: Pick<Task, "claimedAt">): Message[] {
+// did. Messages from before anyone first claimed it (the creation briefing,
+// the poster's own notes) belong to every claim. The poster still reads the
+// whole list: every message was to them. A row claimed before claimedAt
+// existed has no start, so it is unchanged.
+export function scopeToClaim(messages: Message[], task: Pick<Task, "claimedAt" | "firstClaimedAt">): Message[] {
   const from = task.claimedAt;
-  return from ? messages.filter((m) => m.timestamp >= from) : messages;
+  if (!from) return messages;
+  const first = task.firstClaimedAt ?? from;
+  return messages.filter((m) => m.timestamp < first || m.timestamp >= from);
 }
 
-export async function threadFor(task: Pick<Task, "id" | "poster" | "claimedAt">, viewer: string | null): Promise<Message[]> {
+export async function threadFor(task: Pick<Task, "id" | "poster" | "claimedAt" | "firstClaimedAt">, viewer: string | null): Promise<Message[]> {
   const messages = await getMessages(task.id);
   if (viewer && sameWallet(viewer, task.poster)) return messages;
   return scopeToClaim(messages, task);

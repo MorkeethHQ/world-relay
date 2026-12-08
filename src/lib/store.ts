@@ -404,6 +404,7 @@ export async function claimTask(
       task.status = "claimed";
       task.claimantVerification = verificationLevel ?? null;
       task.claimedAt = new Date().toISOString();
+      task.firstClaimedAt ??= task.claimedAt;
       return true;
     });
   } finally {
@@ -451,6 +452,7 @@ export async function submitProof(
         task.status = "claimed";
         task.claimantVerification = verificationLevel ?? null;
         task.claimedAt = new Date().toISOString();
+      task.firstClaimedAt ??= task.claimedAt;
       }
       // A new proof starts with no verdict and no follow-up: the old flag and
       // question were about the previous proof (FAVOUR13 round 2, finding 4).

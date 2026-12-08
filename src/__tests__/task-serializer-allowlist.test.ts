@@ -77,6 +77,7 @@ function fullTask(): Task {
     escrowV2Version: 2,
     escrowV2PaidUsdc: 2.925,
     claimedAt: "2026-12-08T10:00:00.000Z",
+    firstClaimedAt: "2026-12-08T09:00:00.000Z",
     escrowV2RefundTx: "0x" + "5".repeat(64),
     maxCompletions: 1,
     completionCount: 1,

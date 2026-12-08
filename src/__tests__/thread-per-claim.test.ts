@@ -35,6 +35,8 @@ beforeEach(() => {
 describe("a helper reads only the thread of their own claim", () => {
   it("after a fail reopens the favour, Ben does not see Ana's chat or proof note; the poster sees both", async () => {
     const t = await createTask({ poster: POSTER, description: "TEST DATA: rate the cafe", location: "x", bountyUsdc: 3, deadlineHours: 24, rewardType: "points" } as any);
+    await addMessage(t.id, "relay-bot", "TEST DATA: creation briefing");
+    await tick();
     await claimTask(t.id, ANA);
     await tick();
     await addMessage(t.id, ANA, "TEST DATA: ana private note");
@@ -47,7 +49,8 @@ describe("a helper reads only the thread of their own claim", () => {
     await addMessage(t.id, BEN, "TEST DATA: ben hello");
 
     const ben = await read(t.id, BEN);
-    expect(ben).toEqual(["TEST DATA: ben hello"]);
+    // The creation briefing is for every helper; Ana's claim is not.
+    expect(ben).toEqual(["TEST DATA: creation briefing", "TEST DATA: ben hello"]);
     const poster = await read(t.id, POSTER);
     expect(poster).toContain("TEST DATA: ana private note");
     expect(poster).toContain("TEST DATA: ben hello");

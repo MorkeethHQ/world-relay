@@ -88,6 +88,9 @@ export type Task = {
   claimantVerification?: "orb" | "device" | "wallet" | null;
   // When the current claimant took the favour. Their thread starts here.
   claimedAt?: string | null;
+  // When anyone first took the favour. Messages before it (the creation
+  // briefing, the poster's notes) belong to every claim.
+  firstClaimedAt?: string | null;
   requiresClaim: boolean;
   // Settlement tracking. pendingRelease=true means the proof verified (pass) but
   // the USDC payout has NOT been confirmed on-chain yet — the task is done but not
