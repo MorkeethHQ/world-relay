@@ -1,4 +1,4 @@
-import { getAuthedAddress } from "@/lib/session";
+import { getAuthedAddress, ownerRefusal } from "@/lib/session";
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, setOnChainId } from "@/lib/store";
 import { getAgent } from "@/lib/agents";
@@ -55,9 +55,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const ADMIN_SECRET = process.env.ADMIN_SECRET;
   const authHeader = req.headers.get("authorization") || "";
   const isAdmin = !!ADMIN_SECRET && authHeader === `Bearer ${ADMIN_SECRET}`;
-  const isPoster = body.poster && body.poster === task.poster;
-  if (!isAdmin && !isPoster) {
-    return NextResponse.json({ error: "Unauthorized: only the task poster or admin can modify this task" }, { status: 403 });
+  // The poster is proven by the session cookie, never by a `poster` string in
+  // the body: the poster's wallet is public (FAVOUR11 cold review, finding 8).
+  if (!isAdmin) {
+    const refusal = ownerRefusal(req, task.poster, Date.now());
+    if (refusal) {
+      return NextResponse.json({ error: "Unauthorized: only the task poster or admin can modify this task", code: refusal.code }, { status: 403 });
+    }
   }
 
 
