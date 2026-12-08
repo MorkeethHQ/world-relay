@@ -5,8 +5,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // raw stored task. Reproduced on test data: a stranger's failed proof came back
 // with callbackUrl, claimCode, the poster's full wallet and the exact lat. The
 // answer is now the same allow list every other route uses (toApiTask), seen by
-// the session's wallet. A restricted favour also needs its claim code on a direct
-// proof, as /claim already demands.
+// the session's wallet.
 
 const POSTER = "0x2222222222222222222222222222222222222222";
 const HELPER = "0xcccccccccccccccccccccccccccccccccccccccc";
@@ -114,19 +113,5 @@ describe("verify-proof answers with the public task view, never the stored row",
     expect(body.task.isClaimant).toBe(true);
     expect(body.task).not.toHaveProperty("callbackUrl");
     expect(body.task).not.toHaveProperty("claimCode");
-  });
-
-  it("a restricted favour refuses a direct proof without its claim code, and stores nothing", async () => {
-    seed({ claimCode: "OPEN-SESAME" });
-    const res = await submit();
-    expect(res.status).toBe(403);
-    expect(storedTask.claimant).toBeNull();
-    expect(storedTask.proofNote).toBeNull();
-  });
-
-  it("a restricted favour takes a direct proof with the right claim code", async () => {
-    seed({ claimCode: "OPEN-SESAME" });
-    const res = await submit({ claimCode: "OPEN-SESAME" });
-    expect(res.status).toBe(200);
   });
 });

@@ -212,12 +212,6 @@ export async function POST(req: NextRequest) {
   if (!demoMode && task.status === "claimed" && task.claimant && submitter !== task.claimant) {
     return NextResponse.json({ error: "Someone else is already working on this" }, { status: 403 });
   }
-  // A RESTRICTED FAVOUR (claimCode set) takes a direct proof only with its code,
-  // the same lock /claim checks. Without it, an open restricted favour could be
-  // done by anyone who skipped /claim (FAVOUR11 cold review, finding 7).
-  if (!demoMode && task.status === "open" && task.claimCode && body.claimCode !== task.claimCode) {
-    return NextResponse.json({ error: "Invalid claim code", requiresCode: true }, { status: 403 });
-  }
   // Can't submit proof for your own task
   if (submitter && task.poster === submitter) {
     return NextResponse.json({ error: "Can't submit proof for your own task" }, { status: 403 });
