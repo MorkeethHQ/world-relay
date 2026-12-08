@@ -122,6 +122,15 @@ describe("FAVOUR14 round 1: the direct proof path", () => {
     expect((await res.json()).requiresCode).toBe(true);
     expect(h.proofOpts).toHaveLength(0);
   });
+  it("finding 7: the right code still goes through", async () => {
+    storedTask.claimCode = "TESTCODE";
+    const res = await POST(new Request("http://localhost/api/verify-proof", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${issueSessionToken(HELPER, Date.now())}` },
+      body: JSON.stringify({ proofConsent: true, taskId: "t1", submitter: HELPER, proofNote: "the shelf is full", claimCode: "TESTCODE" }),
+    }) as any);
+    expect(res.status).toBe(200);
+  });
   it("finding 10: the wallet a reopened bound escrow pays may send a direct proof; another may not", async () => {
     Object.assign(storedTask, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: 3 });
     h.boundTo = OTHER;

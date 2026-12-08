@@ -259,8 +259,8 @@ export async function handleV4(
       if (!rec || rec.status !== FavourStatus.Funded) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
-      // The payment names this claim's helper, and for PAYMENT_LOCK_MS no
-      // decline can hand the favour to someone else (FAVOUR13 review, finding 2).
+      // The payment names this claim's helper, and from now on no decline can
+      // hand the favour to someone else (FAVOUR13 review, finding 2).
       const locked = await lockPaymentClaim(task.id, { claimant: body.recipient, claimId: task.claimId ?? null });
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       return NextResponse.json({

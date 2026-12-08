@@ -50,15 +50,23 @@ export async function POST(
 
   // Only this claim's thread, never an earlier helper's (round 2 finding 5).
   const messages = scopeToClaim(await getMessages(id), task);
-  const followUpIndex = messages.findIndex(m =>
-    m.sender === "relay-bot" && (m.text.includes("FOLLOW-UP") || m.text.includes("AI FOLLOW-UP"))
-  );
-  const threadAfterFollowUp = messages
-    .slice(followUpIndex + 1)
+  // The question is found by its own text, the last time the bot asked it, and
+  // only the helper's own replies after it count (FAVOUR14 round 1, finding 14).
+  // The old marker words were never in the posted question, so the whole
+  // thread, bot lines included, passed as a reply.
+  const question = task.aiFollowUp.question;
+  let followUpIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].sender === "relay-bot" && !!question && messages[i].text.includes(question)) { followUpIndex = i; break; }
+  }
+  const after = followUpIndex < 0 ? [] : messages.slice(followUpIndex + 1);
+  const holder = task.claimant?.toLowerCase();
+  const replied = after.some((m) => !!holder && typeof m.sender === "string" && m.sender.toLowerCase() === holder && m.text.trim().length > 0);
+  const threadAfterFollowUp = after
     .map(m => `[${m.sender === "relay-bot" ? "RELAY" : m.sender}]: ${m.text}`)
     .join("\n");
 
-  if (!threadAfterFollowUp.trim()) {
+  if (!replied) {
     return NextResponse.json({ error: "Please reply to the follow-up question first" }, { status: 400 });
   }
 

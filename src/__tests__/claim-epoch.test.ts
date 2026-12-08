@@ -49,6 +49,7 @@ import { POST as claimRoute } from "@/app/api/tasks/[id]/claim/route";
 import { handleV4 } from "@/app/api/escrow-v2/v4";
 import { issueSessionToken, SESSION_COOKIE } from "@/lib/session";
 import { FAVOUR_POTS_VERSION, FavourStatus } from "@/lib/favour-pots";
+import { toApiTask } from "@/lib/task-serializer";
 
 const POSTER = "0x" + "aa".repeat(20);
 const ANA = "0x" + "a1".repeat(20);
@@ -163,15 +164,25 @@ describe("round 1: the payment names the helper the poster saw, and the lock end
     expect((await prepare(await getTask(id))).status).toBe(409);
   });
 
-  it("finding 2: a payment prepared and never signed stops holding the helper after 30 minutes", async () => {
+  it("finding 2: a prepared payment keeps its helper however late it is signed", async () => {
     const { id, decided } = await flaggedWithFollowUp(potsFunded);
     chain.favour = potsRecord();
     expect((await prepare(await getTask(id), ANA)).status).toBe(200);
     const r = await row(id);
-    r.paymentClaim.at = Date.now() - 31 * 60_000;
+    r.paymentClaim.at = Date.now() - 24 * 3600_000;
     await put(id, r);
     await resolveFollowUp(id, { verdict: "fail", reasoning: "TEST DATA", confidence: 0.9 }, decided);
-    expect((await getTask(id))!.status).toBe("open");
+    expect((await getTask(id))!.claimant).toBe(ANA);
+    expect(await claimTask(id, BEN)).toBeNull();
+  });
+
+  it("the pay screen's own view of the helper is accepted", async () => {
+    const { id } = await flaggedWithFollowUp(potsFunded);
+    chain.favour = potsRecord();
+    const seen = toApiTask((await getTask(id))!, POSTER);
+    const res = await prepare(await getTask(id), seen.claimant as string);
+    expect(res.status).toBe(200);
+    expect((await res.json()).recipient.toLowerCase()).toBe(ANA);
   });
 
   it("finding 8: a proof that names an ended claim is refused, even from the same person", async () => {

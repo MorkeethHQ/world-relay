@@ -43,7 +43,7 @@ vi.mock("@/lib/messages", () => ({
   scopeToClaim: (m: unknown[]) => m,
   getMessages: async () => [
     { sender: "relay-bot", text: "AI FOLLOW-UP: Which city are you in?" },
-    { sender: "0xana", text: "Lagos" },
+    { sender: "0xAna0000000000000000000000000000000000001", text: "Lagos" },
   ],
 }));
 vi.mock("@/lib/xmtp", () => ({ postReEvaluationResult: async () => {}, postVerificationResult: async () => {}, postDisputeVerdict: async () => {} }));

@@ -605,14 +605,14 @@ function keepBoundClaimant(task: Task): void {
 function claimLocked(task: Task): boolean {
   return boundEscrowHeld(task) || paymentStarted(task);
 }
-// The lock lasts PAYMENT_LOCK_MS from the last prepare (FAVOUR14 round 1,
-// finding 2): a poster who prepares and never signs is not tied to that helper
-// for good. Each prepare renews it.
-export const PAYMENT_LOCK_MS = 30 * 60_000;
+// The lock does not expire. A prepared payload can be signed at any later
+// time and the contract pays the wallet in it, so a lock that lapsed would let
+// the favour pass to someone the payment does not name (FAVOUR13 finding 2).
+// A poster who prepares and never signs keeps that helper, as with a bound
+// escrow: they pay, or take the refund after the deadline.
 function paymentStarted(task: Task): boolean {
   const p = task.paymentClaim;
   return !!p && sameHolder(p.recipient, task.claimant) && (p.claimId ?? null) === (task.claimId ?? null) &&
-    typeof p.at === "number" && Date.now() - p.at < PAYMENT_LOCK_MS &&
     !task.settlementTx && !task.escrowV2RefundTx;
 }
 

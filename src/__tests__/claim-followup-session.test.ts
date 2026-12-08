@@ -125,7 +125,7 @@ describe("POST /api/tasks/[id]/followup", () => {
     stored.aiFollowUp = { question: "TEST DATA: which door?", status: "pending", initialConfidence: 0.4 } as any;
     if (funded) stored.onChainId = 9;
     await mem.current!.client.set(`task:${t.id}`, JSON.stringify(stored));
-    await addMessage(t.id, "relay-bot", "AI FOLLOW-UP: which door?", claimTag(stored));
+    await addMessage(t.id, "relay-bot", "AI FOLLOW-UP: TEST DATA: which door?", claimTag(stored));
     await addMessage(t.id, CLAIMANT, "the blue one", claimTag(stored));
     return t.id;
   }
@@ -161,6 +161,20 @@ describe("POST /api/tasks/[id]/followup", () => {
     expect(effects.reputation).toBe(1);
     expect(effects.escrow).toBe(1); // substituted effect; no payment was made
   });
+
+  // FAVOUR14 round 1, finding 14. The route looked for marker words the posted
+  // question never contains, so bot lines alone passed as the helper's reply.
+  it("bot lines after the question are not a reply: nothing is evaluated or paid", async () => {
+    const id = await pendingFollowUp(true);
+    const stored = (await getTask(id))!;
+    await mem.current!.client.del(`msgs:${id}`);
+    await addMessage(id, "relay-bot", "Confidence 70% need more info. TEST DATA: which door? Reply here.", claimTag(stored));
+    await addMessage(id, "relay-bot", "TEST DATA: a bot note", claimTag(stored));
+    const res = await followup(id, CLAIMANT);
+    expect(res.status).toBe(400);
+    expect(ai.followUpCalls).toBe(0);
+    expect(effects.escrow).toBe(0);
+  });
 });
 
 // FAVOUR12 round 2, finding 5 (8 Dec 2026). Both routes answered the helper
@@ -194,7 +208,7 @@ describe("claim and follow-up answer with the public task view", () => {
     stored.proofSubmissionId = "ps-test";
     stored.aiFollowUp = { question: "TEST DATA: which door?", status: "pending", initialConfidence: 0.4 } as any;
     await mem.current!.client.set(`task:${id}`, JSON.stringify(stored));
-    await addMessage(id, "relay-bot", "AI FOLLOW-UP: which door?", claimTag(stored));
+    await addMessage(id, "relay-bot", "AI FOLLOW-UP: TEST DATA: which door?", claimTag(stored));
     await addMessage(id, CLAIMANT, "the blue one", claimTag(stored));
     const res = await followup(id, CLAIMANT);
     expect(res.status).toBe(200);

@@ -219,7 +219,7 @@ export async function POST(req: NextRequest) {
   }
   // A restricted favour is taken with its code, through /claim, which checks
   // it. A direct proof would take it without one (FAVOUR14 round 1, finding 7).
-  if (task.status === "open" && task.claimCode) {
+  if (task.status === "open" && task.claimCode && body.claimCode !== task.claimCode) {
     return NextResponse.json({
       error: "Claim this favour with its code first",
       requiresCode: true,
