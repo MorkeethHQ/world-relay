@@ -1,8 +1,7 @@
 import { getAuthedAddress, ownerRefusal } from "@/lib/session";
 import { NextRequest, NextResponse } from "next/server";
-import { getTask, setOnChainId } from "@/lib/store";
+import { getTask, setOnChainId, setTaskAgent } from "@/lib/store";
 import { getAgent } from "@/lib/agents";
-import { getRedis } from "@/lib/redis";
 import { isEscrowTaskFunded } from "@/lib/escrow";
 import { toApiTask, isHiddenTask } from "@/lib/task-serializer";
 import { CUSTODY_RETIRED } from "@/lib/custody";
@@ -91,14 +90,16 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     task.escrowTxHash = body.escrowTxHash;
   }
 
+  let current = task;
   if (body.agentId) {
     const agent = getAgent(body.agentId);
     if (agent) {
-      task.agent = agent;
-      const redis = getRedis();
-      if (redis) await redis.set(`task:${id}`, JSON.stringify(task));
+      // Only the agent field, onto the row as it is now (finding 4).
+      const updated = await setTaskAgent(id, agent);
+      if (!updated) return NextResponse.json({ error: "Task not found" }, { status: 404 });
+      current = updated;
     }
   }
 
-  return NextResponse.json({ ok: true, task: toApiTask(task, getAuthedAddress(req, Date.now())) });
+  return NextResponse.json({ ok: true, task: toApiTask(current, getAuthedAddress(req, Date.now())) });
 }

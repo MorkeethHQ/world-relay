@@ -58,6 +58,15 @@ export function createMemoryRedis() {
         const v = kv.get(keys[0]);
         return v === undefined ? ["", ""] : [v, createHash("sha1").update(v).digest("hex")];
       }
+      // The task compare-and-set (src/lib/store.ts TASK_CAS), repeated here in
+      // JavaScript. Its real Lua is checked on a real Redis in the FAVOUR13 log.
+      if (script.startsWith("-- favour:task-cas")) {
+        const v = kv.get(keys[0]);
+        if (v === undefined) return "missing";
+        if (createHash("sha1").update(v).digest("hex") !== String(args[0])) return "changed";
+        kv.set(keys[0], String(args[1]));
+        return "ok";
+      }
       // The three review scripts, repeated here in JavaScript. Their real Lua is
       // checked on a real Redis by sol-house-review.real-redis.test.ts.
       if (script.startsWith("-- favour:case-slot")) {

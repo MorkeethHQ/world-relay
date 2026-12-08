@@ -1,3 +1,4 @@
+import { jsonSnapshot } from "./redis-snapshot";
 import type { Task, TaskStatus, TaskCategory, TaskType, RewardType, AiFollowUp, RecurringConfig } from "./types";
 import { getRedis } from "./redis";
 import { completedClaimantsKey } from "./completions";
@@ -632,6 +633,32 @@ export async function markEscrowV2Refunded(
     [task.escrowV2Address, String(task.escrowV2Version), task.escrowTxHash, refundTxHash]
   );
   return changed === 1;
+}
+
+// Write one field set onto the row as it is NOW, never onto an older copy
+// (FAVOUR12 round 2, finding 4). PATCH used to write back the whole task it read
+// before its auth and agent lookup, so a funding, release or refund recorded in
+// between was erased. Compare-and-set on the hash of the stored bytes, retried.
+export const TASK_CAS = `-- favour:task-cas
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 'missing' end
+if redis.sha1hex(raw) ~= ARGV[1] then return 'changed' end
+redis.call('SET', KEYS[1], ARGV[2])
+return 'ok'`;
+
+export async function setTaskAgent(id: string, agent: Task["agent"]): Promise<Task | null> {
+  const redis = getRedis();
+  if (!redis) throw new Error("Task storage is unavailable");
+  const key = `${TASK_PREFIX}${id}`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const snap = await jsonSnapshot<Task>(key);
+    if (!snap.value) return null;
+    const next = { ...snap.value, agent };
+    const done = await redis.eval(TASK_CAS, [key], [snap.hash, JSON.stringify(next)]);
+    if (done === "ok") return next;
+    if (done === "missing") return null;
+  }
+  throw new Error("The favour kept changing. Agent not saved.");
 }
 
 // Links an existing task to a campaign (admin backfill for tasks created before

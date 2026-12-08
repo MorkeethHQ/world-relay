@@ -14,6 +14,7 @@ const stored = { task: null as null | Record<string, unknown> };
 vi.mock("@/lib/store", () => ({
   getTask: async () => (stored.task ? structuredClone(stored.task) : null),
   setOnChainId: async () => {},
+  setTaskAgent: async (_id: string, agent: unknown) => { const t = { ...stored.task, agent }; kv.set("task:t1", JSON.stringify(t)); return t; },
 }));
 vi.mock("@/lib/redis", () => ({
   getRedis: () => ({ set: async (k: string, v: string) => { kv.set(k, v); return "OK"; } }),
