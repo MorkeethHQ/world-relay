@@ -617,6 +617,31 @@ describeRedis("not built (P1, P5): held, with zero double sends", () => {
     expect(chain.broadcasts).toBe(0);
     expect((await json(K("payout"))).state).toBe("reserved_unsigned");
   });
+  it("H6 (favour9 review) a payout signed by another wallet is never broadcast by this signer", async () => {
+    // A record signed before the payout wallet change (by the escrow key) and
+    // not yet sent: the new signer holds it, even with payouts open.
+    hook = async (c) => { if (label(c) === "MARK_SEND") await pauseSwitch(); };
+    await pay(); hook = () => {};
+    expect((await json(K("payout"))).state).toBe("signed");
+    h.clients = makeClients();
+    await openSwitch();
+    await cron(); await cron(); await pay();
+    expect(chain.broadcasts).toBe(0);
+    expect((await json(K("payout"))).state).toBe("signed");
+  });
+  it("H7 (favour9 review) an unresolved send by another wallet settles from evidence only, never resent", async () => {
+    chain.finalLag = 50;
+    await pay();
+    expect((await json(K("payout"))).state).toBe("broadcast_unresolved");
+    const sent = chain.broadcasts;
+    h.clients = makeClients();
+    await cron(); await cron();
+    expect(chain.broadcasts).toBe(sent);
+    chain.finalLag = 0;
+    await cron();
+    expect(chain.broadcasts).toBe(sent);
+    expect([(await json(K("state"))).paid, paidTo(), distinctBroadcasts()]).toEqual([true, 1, 1]);
+  });
   it("H4 (review 3 R10) an old hashless reservation is held, never resent", async () => {
     const saved = h.clients; h.clients = null;
     await old.tryUnlockPayout(C, W); // old worker without a signer reserves and queues

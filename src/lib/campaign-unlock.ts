@@ -312,6 +312,12 @@ export async function tryUnlockPayout(
           const decided = await check();
           if (decided !== undefined) return decided;
         }
+        // Only the current payout wallet broadcasts. A record signed by another
+        // wallet (the escrow key before 8 Dec 2026, or any earlier signer) may
+        // settle from final evidence above, but its bytes are never sent or
+        // resent from here: held for an operator (P5, Oscar 3 Dec: old rows
+        // stay held).
+        if (rec.signed.sender !== clients.wallet.account.address.toLowerCase()) return null;
         // Broadcast only the committed bytes, after P6 passes again. The
         // authorization adds a send marker; the switch is checked once more
         // after its reply, and a closed switch revokes the marker unsent.

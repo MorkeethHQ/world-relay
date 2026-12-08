@@ -221,6 +221,13 @@ describe("invariant guards", () => {
     expect(body, "payouts must read FAVOUR_PAYOUT_WALLET_KEY").toMatch(/process\.env\.FAVOUR_PAYOUT_WALLET_KEY/);
     expect(body, "payouts must never read the escrow key").not.toMatch(/XMTP_WALLET_KEY|getSignerKey|RP_SIGNING_KEY/);
     expect(body, "payouts must refuse a payout key that is the escrow wallet").toMatch(/escrow[\s\S]*address[\s\S]*===[\s\S]*address/);
+    // Saved bytes signed by another wallet are never broadcast (favour9 review).
+    const u = files.find((p) => p.endsWith(join("lib", "campaign-unlock.ts")));
+    expect(u, "campaign-unlock.ts not found").toBeTruthy();
+    const cu = read(u!);
+    const guard = cu.indexOf("rec.signed.sender !== clients.wallet.account.address.toLowerCase()) return null");
+    expect(guard, "the broadcast must be refused for a record signed by another wallet").toBeGreaterThanOrEqual(0);
+    expect(guard, "the signer check must come before the broadcast").toBeLessThan(cu.indexOf("sendRawTransaction"));
   });
 
   it("Inv 5: feedback-tasks route gates unverified point minting (ownership + daily earn cap)", () => {
