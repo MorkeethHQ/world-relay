@@ -89,7 +89,7 @@ const potsFunded = { rewardType: "usdc-v2", escrowTxHash: FUND_TX, escrowV2Addre
 async function flaggedWithFollowUp(extra: Record<string, unknown>) {
   const id = await newTask(extra);
   await claimTask(id, ANA, undefined, { boundPayee: ANA } as any);
-  const saved = (await submitProof(id, "url", "TEST DATA proof", null, ANA))!;
+  const saved = (await submitProof(id, "url", "TEST DATA proof", null, ANA, undefined, { boundPayee: ANA }))!;
   const decided = { claimant: ANA, proofSubmissionId: saved.proofSubmissionId!, claimId: (saved as any).claimId ?? null };
   await completeTask(id, flag, decided);
   await setFollowUp(id, "TEST DATA question", 0.7, decided as any);
@@ -221,7 +221,7 @@ describe("round 1: the payment names the helper the poster saw, and the lock end
   it("finding 11: a late pass refused under it gives the completer slot back", async () => {
     const id = await newTask({ maxCompletions: 3 });
     await claimTask(id, ANA);
-    const saved = (await submitProof(id, "url", "TEST DATA proof", null, ANA))!;
+    const saved = (await submitProof(id, "url", "TEST DATA proof", null, ANA, undefined, { boundPayee: ANA }))!;
     const decided = { claimant: ANA, proofSubmissionId: saved.proofSubmissionId!, claimId: (saved as any).claimId ?? null };
     await completeTask(id, flag, decided);
     // A new proof lands while the approval is being applied.

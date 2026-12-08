@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import type { Task } from "@/lib/types";
 import { MiniKit } from "@worldcoin/minikit-js";
-import { SLOT_LABEL, shortDate, type FundSummary, type PayPlan, type PublicSlot, type SlotState } from "@/lib/pay-plan";
+import { isPaySlot, SLOT_LABEL, shortDate, type FundSummary, type PayPlan, type PublicSlot, type SlotState } from "@/lib/pay-plan";
 import { sendWithReauth } from "@/lib/reauth";
 
 // PAID REVIEWS on one project (19 Oct 2026). Two views of the same record.
@@ -42,9 +43,9 @@ async function verifyOnChain(taskId: string, action: "verify-funded" | "verify-r
   return false;
 }
 
-export function PaySlotsScreen({ v, projectId, busy, note, onTake, onFund, onRelease, onRefund, signedIn }: {
-  v: PayView; projectId: string; busy: Busy; note: string | null;
-  onTake: () => void; onFund: () => void; onRelease: (taskId: string, reviewer: string | null, proofSubmissionId: string | null) => void; onRefund: (taskId: string) => void; signedIn: boolean;
+export function PaySlotsScreen({ v, busy, note, onTake, onFund, onRelease, onRefund, onStartReview, signedIn }: {
+  v: PayView; busy: Busy; note: string | null;
+  onTake: () => void; onFund: () => void; onRelease: (taskId: string, reviewer: string | null, proofSubmissionId: string | null) => void; onRefund: (taskId: string) => void; onStartReview: (taskId: string) => void; signedIn: boolean;
 }) {
   const plan = v.plan;
   if (!plan) return null;
@@ -76,6 +77,7 @@ export function PaySlotsScreen({ v, projectId, busy, note, onTake, onFund, onRel
               <p className="fv-h">{SLOT_LABEL[s.state]}</p>
               <p className="fv-body text-[12px] fv-num break-all">{s.reviewer ? `${s.reviewer.slice(0, 6)}…${s.reviewer.slice(-4)}` : "Reviewer"} · refund after {shortDate(s.reclaimAfter)}</p>
             </div>
+            {s.state === "reviewed" && <Link href={`/task/${encodeURIComponent(s.taskId)}`} className="fv-btn fv-btn-sm">Read the proof</Link>}
             {s.state === "reviewed" && (
               <button type="button" className="fv-btn fv-btn-sm fv-btn-ink" disabled={busy !== null} onClick={() => onRelease(s.taskId, s.reviewer ?? null, s.proofSubmissionId ?? null)}>
                 {busy === s.taskId ? "Confirm…" : `Approve, pay ${plan.perReviewUsd}`}
@@ -103,7 +105,7 @@ export function PaySlotsScreen({ v, projectId, busy, note, onTake, onFund, onRel
         <>
           <p className="fv-body">{mine.state === "taken" ? "You hold a slot. The builder funds it next. Your review opens when the USDC is in escrow." : mine.state === "funded" ? "Funded. Write your review now." : mine.state === "reviewed" ? "Review sent. The builder reads it and releases the USDC." : mine.state === "paid" ? "Paid to your wallet." : "This slot was refunded to the builder."}</p>
           {mine.state === "funded" && (
-            <Link href={`/project/${encodeURIComponent(projectId)}/feedback?task=${encodeURIComponent(mine.taskId)}`} className="fv-btn fv-btn-ink">Write the paid review</Link>
+            <button type="button" className="fv-btn fv-btn-ink" disabled={busy !== null} onClick={() => onStartReview(mine.taskId)}>Write the paid review</button>
           )}
         </>
       ) : (
@@ -119,7 +121,7 @@ export function PaySlotsScreen({ v, projectId, busy, note, onTake, onFund, onRel
   );
 }
 
-export function PaySlots({ projectId, userId, onNeedSignIn }: { projectId: string; userId: string | null; onNeedSignIn: () => void }) {
+export function PaySlots({ projectId, userId, onNeedSignIn, onStartReview }: { projectId: string; userId: string | null; onNeedSignIn: () => void; onStartReview: (task: Task) => void }) {
   const [v, setV] = useState<PayView | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -177,9 +179,29 @@ export function PaySlots({ projectId, userId, onNeedSignIn }: { projectId: strin
     setBusy(null);
   };
 
+  const startReview = async (id: string) => {
+    if (!userId) return onNeedSignIn();
+    setBusy(id);
+    setNote(null);
+    try {
+      const response = await sendWithReauth(() => fetch(`/api/tasks/${encodeURIComponent(id)}`, { cache: "no-store" }), userId);
+      const { task } = response.ok ? await response.json() as { task?: Task & { isClaimant?: boolean } } : {};
+      if (!task?.isClaimant || !isPaySlot(task, projectId) || task.status !== "claimed" || !task.escrowTxHash || task.escrowV2RefundTx || task.settlementTx) {
+        setNote("This slot is no longer ready for your review.");
+        await load();
+        return;
+      }
+      onStartReview(task);
+    } catch {
+      setNote("Could not open your review. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (!v || !v.plan) return null;
   return (
-    <PaySlotsScreen v={v} projectId={projectId} busy={busy} note={note} signedIn={!!userId}
+    <PaySlotsScreen v={v} onStartReview={startReview} busy={busy} note={note} signedIn={!!userId}
       onTake={onTake} onFund={onFund}
       onRelease={(id, reviewer, proofSubmissionId) => perSlot(id, "prepare-release", "verify-released", "released", "Released on chain. The reviewer is paid.", reviewer, proofSubmissionId)()}
       onRefund={(id) => perSlot(id, "prepare-refund", "verify-refunded", "refunded", "Refund confirmed on chain.")()} />

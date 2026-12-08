@@ -17,6 +17,10 @@ function extractJson(text: string): string {
   return text.trim();
 }
 
+function validConfidence(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
 function detectMediaType(base64: string): "image/jpeg" | "image/png" | "image/gif" | "image/webp" {
   if (base64.startsWith("/9j/")) return "image/jpeg";
   if (base64.startsWith("iVBOR")) return "image/png";
@@ -202,8 +206,8 @@ Be fair — if the follow-up response resolves your concern, pass it. If it does
 
     const text = response.content[0].type === "text" ? response.content[0].text : "";
     const parsed = JSON.parse(extractJson(text));
-    if (!["pass", "flag", "fail"].includes(parsed.verdict) || typeof parsed.confidence !== "number") throw new Error("unreadable re-evaluation");
-    return { verdict: parsed.verdict, reasoning: String(parsed.reasoning ?? ""), confidence: parsed.confidence };
+    if (!["pass", "flag", "fail"].includes(parsed.verdict) || !validConfidence(parsed.confidence) || typeof parsed.reasoning !== "string" || !parsed.reasoning.trim()) throw new Error("unreadable re-evaluation");
+    return { verdict: parsed.verdict, reasoning: parsed.reasoning, confidence: parsed.confidence };
   } catch (err) {
     console.error("[AI-Chat] Re-evaluation error:", err);
     return { verdict: "flag", reasoning: "Re-evaluation failed — flagged for manual review", confidence: 0, unavailable: true };
@@ -250,8 +254,8 @@ Be thorough but fair. If the proof fundamentally shows the task was done, approv
     const parsed = JSON.parse(extractJson(text));
     // Only a real boolean decides. "false" as a string used to approve
     // (FAVOUR13 round 2, finding 7); anything unreadable is "did not run".
-    if (typeof parsed.approved !== "boolean") throw new Error("unreadable mediation");
-    return { approved: parsed.approved, reasoning: String(parsed.reasoning ?? ""), confidence: Number(parsed.confidence) || 0 };
+    if (typeof parsed.approved !== "boolean" || !validConfidence(parsed.confidence) || typeof parsed.reasoning !== "string" || !parsed.reasoning.trim()) throw new Error("unreadable mediation");
+    return { approved: parsed.approved, reasoning: parsed.reasoning, confidence: parsed.confidence };
   } catch (err) {
     console.error("[AI-Chat] Dispute mediation error:", err);
     return { approved: false, reasoning: "Dispute mediation failed — defaulting to poster review", confidence: 0, unavailable: true };

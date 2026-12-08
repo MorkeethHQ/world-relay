@@ -1087,7 +1087,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
   const isClaimant = !!userId && userId === task.claimant;
   const funded = !!task.escrowTxHash;
   const released = !!task.settlementTx;
-  const refunded = !!task.escrowV2RefundTx;
+  const refunded = !!task.escrowV2RefundTx || chain?.record?.status === 3;
   const refundable = !!chain?.record?.refundable;
   const disclosure = chain?.disclosure || "Released when you confirm completion. Auto-refundable to you after the deadline.";
   const isPots = chain?.rail === 4;
@@ -1220,7 +1220,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
       )}
 
       {/* POSTER: confirm & release. */}
-      {isPoster && funded && !released && !refunded && (
+      {isPoster && (funded || refundable) && !released && !refunded && (
         <>
           <p className="text-xs text-gray-500">
             {isPots
@@ -1237,7 +1237,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
             size="lg"
             className="w-full min-h-[48px]"
             onClick={() => signAndVerify("prepare-release", "verify-released", "released")}
-            disabled={busy !== null || (task.status !== "completed" || task.verificationResult?.verdict !== "pass")}
+            disabled={busy !== null || !funded || (task.status !== "completed" || task.verificationResult?.verdict !== "pass")}
           >
             {busy === "prepare-release" ? "Confirm in World App..." : `Confirm & release $${task.bountyUsdc}`}
           </Button>

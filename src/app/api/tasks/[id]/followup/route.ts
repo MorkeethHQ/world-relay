@@ -59,7 +59,12 @@ export async function POST(
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].sender === "relay-bot" && !!question && messages[i].text.includes(question)) { followUpIndex = i; break; }
   }
-  const after = followUpIndex < 0 ? [] : messages.slice(followUpIndex + 1);
+  // An old claim's question can survive on the current proof even if the
+  // original chat line is untagged. Only new claim-scoped replies can answer it.
+  const legacyQuestion = followUpIndex < 0 && !task.claimId && !!question;
+  const after = legacyQuestion
+    ? messages.filter((message) => message.claimId === claimTag(task))
+    : followUpIndex < 0 ? [] : messages.slice(followUpIndex + 1);
   const holder = task.claimant?.toLowerCase();
   const replied = after.some((m) => !!holder && typeof m.sender === "string" && m.sender.toLowerCase() === holder && m.text.trim().length > 0);
   const threadAfterFollowUp = after
@@ -78,7 +83,7 @@ export async function POST(
   const result = await evaluateFollowUp(
     task,
     proofBase64Array,
-    threadAfterFollowUp,
+    legacyQuestion ? `[RELAY]: ${question}\n${threadAfterFollowUp}` : threadAfterFollowUp,
     {
       reasoning: task.verificationResult?.reasoning || "",
       confidence: task.aiFollowUp.initialConfidence,
@@ -110,7 +115,7 @@ export async function POST(
     // still holds their proof; the store may have reopened and wiped the favour.
     if (updated) await recordLatePassHistory(task).catch(console.error);
 
-    const txHash = await postAttestation(
+    const txHash = isHiddenTask(task) || isHiddenTask(updated) ? null : await postAttestation(
       id, task.description, proofBase64Array[0].slice(0, 100), "pass", result.confidence
     ).catch(() => null);
     if (txHash) await setAttestationHash(id, txHash);
@@ -141,7 +146,7 @@ export async function POST(
     fireWebhook(finalTask).catch(console.error);
   }
 
-  if (!isHiddenTask(task) && (!finalTask || !isHiddenTask(finalTask))) broadcastEvent("task:verified", {
+  if (finalTask && !isHiddenTask(task) && !isHiddenTask(finalTask)) broadcastEvent("task:verified", {
     taskId: id,
     description: task.description.slice(0, 60),
     location: task.location,

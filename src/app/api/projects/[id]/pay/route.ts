@@ -5,7 +5,8 @@ import { getRedis } from "@/lib/redis";
 import { DRAFT_PREFIX, getPublishedCampaign } from "@/lib/campaign-drafts";
 import { getPayPlan, listPaySlots, takePaySlot } from "@/lib/pay-slots";
 import { buildFundBatch, fundSummary, isPaySlot, publicSlots, slotCounts, slotState } from "@/lib/pay-plan";
-import { ESCROW_V2_FUND_DISCLOSURE, ESCROW_V2_VERSION, EscrowV2Status, getEscrowV2Record, escrowV2Address, escrowV2DeadlineFor, escrowV2Enabled, escrowV2MaxConcurrent, escrowV2TaskId } from "@/lib/escrow-v2";
+import { ESCROW_V2_FUND_DISCLOSURE, ESCROW_V2_VERSION, EscrowV2Status, getEscrowV2Record, isLegacyEscrowVersion, escrowV2Address, escrowV2DeadlineFor, escrowV2Enabled, escrowV2MaxConcurrent, escrowV2TaskId } from "@/lib/escrow-v2";
+import { FAVOUR_POTS_VERSION, favourIdFor, getFavourRecord } from "@/lib/favour-pots";
 import { resolveFundingTarget } from "@/lib/escrow-funding-target";
 import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { listTasks } from "@/lib/store";
@@ -29,6 +30,21 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const slots = await listPaySlots(id).catch(() => [] as Awaited<ReturnType<typeof listPaySlots>>);
   const pub = publicSlots(slots, me, owner ?? "");
   const isOwner = !!me && !!owner && me.toLowerCase() === owner.toLowerCase();
+  if (isOwner) {
+    await Promise.all(pub.map(async (slot, index) => {
+      if (slot.state !== "funded" && slot.state !== "reviewed") return;
+      const task = slots[index];
+      const address = task.escrowV2Address as `0x${string}` | null;
+      if (!address) return;
+      const record = task.escrowV2Version === FAVOUR_POTS_VERSION
+        ? await getFavourRecord(favourIdFor(task.poster as `0x${string}`, task.id), address).catch(() => null)
+        : isLegacyEscrowVersion(task.escrowV2Version) ? await getEscrowV2Record(task.id, address).catch(() => null) : null;
+      if (!record || record.status !== EscrowV2Status.Funded) return;
+      const deadline = Number(record.deadline) * 1000;
+      slot.reclaimAfter = new Date(deadline).toISOString();
+      slot.reclaimable = Date.now() > deadline;
+    }));
+  }
   const mine = me ? slots.find((t) => t.claimant?.toLowerCase() === me.toLowerCase()) : undefined;
   const unfunded = slots.filter((t) => slotState(t) === "taken" && !!t.claimant);
   return NextResponse.json(

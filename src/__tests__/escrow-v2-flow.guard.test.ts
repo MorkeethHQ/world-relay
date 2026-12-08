@@ -127,7 +127,9 @@ vi.mock("@/lib/store", () => ({
   },
   markEscrowV2Refunded: async (expected: StoredTask, tx: string) => {
     const t = tasks.get(expected.id);
-    if (!t || t.rewardType !== "usdc-v2" || !t.escrowV2Address) return null;
+    if (!t || t.rewardType !== "usdc-v2" || !expected.escrowV2Address) return null;
+    t.escrowV2Address = expected.escrowV2Address;
+    t.escrowV2Version = expected.escrowV2Version;
     t.escrowV2RefundTx = tx;
     if (t.status !== "completed") t.status = "expired";
     return t;
@@ -393,6 +395,18 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
     expect(tasks.get("task-1")!.claimant).toBeNull();
   });
 
+  it("prepares and verifies a refund for an old deposit without a locally booked funding hash", async () => {
+    seedV2Task({ claimant: null, status: "expired" });
+    chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(1), status: 1 };
+    const prepare = await escrowPOST(escrowReq({ action: "prepare-refund", taskId: "task-1" }));
+    expect(prepare.status).toBe(200);
+    chain.record.status = 3;
+    chain.eventTx = TX;
+    const verified = await escrowPOST(escrowReq({ action: "verify-refunded", taskId: "task-1" }));
+    expect(await verified.json()).toMatchObject({ refunded: true });
+    expect(tasks.get("task-1")).toMatchObject({ escrowV2RefundTx: TX });
+  });
+
   it("wrong funder (a stranger funded, keeping release control) fails closed", async () => {
     seedV2Task();
     chain.record = { funder: ATTACKER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 1 };
@@ -424,6 +438,16 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
     expect((await res2.json()).already).toBe(true);
   });
 
+  it("does not award completion for a confirmed payout without accepted proof", async () => {
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
+    chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 2 };
+    chain.eventTx = TX;
+    const result = await escrowPOST(escrowReq({ action: "verify-released", taskId: "task-1" }));
+    expect(result.status).toBe(409);
+    expect(recordCompletion).not.toHaveBeenCalled();
+    expect(tasks.get("task-1")?.settlementTx).toBeFalsy();
+  });
+
   it("verify-released refuses while the chain still shows Funded — nothing books", async () => {
     seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 1 };
@@ -434,7 +458,7 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
   });
 
   it("verify-released books USDC exactly once on chain-shown Released", async () => {
-    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
+    seedV2Task({ status: "completed", verificationResult: { verdict: "pass" }, escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 2 };
     chain.eventTx = "0x" + "cd".repeat(32);
     const res = await escrowPOST(escrowReq({ action: "verify-released", taskId: "task-1" }));

@@ -93,7 +93,7 @@ export function publicSlots(slots: Task[], viewer: string | null, owner: string,
   return slots.map((t) => {
     // The escrow's own deadline: task deadline plus the confirm grace. The chain
     // decides; this only tells the builder when the Reclaim button means something.
-    const reclaimAfterMs = Number(escrowV2DeadlineFor(t.deadline, nowMs)) * 1000;
+    const reclaimAfterMs = Number(escrowV2DeadlineFor(t.deadline, Date.parse(t.createdAt) || nowMs)) * 1000;
     const state = slotState(t);
     return {
       taskId: t.id,
@@ -102,7 +102,7 @@ export function publicSlots(slots: Task[], viewer: string | null, owner: string,
       ...(isOwner && t.proofSubmissionId ? { proofSubmissionId: t.proofSubmissionId } : {}),
       deadline: t.deadline,
       reclaimAfter: new Date(reclaimAfterMs).toISOString(),
-      reclaimable: state === "funded" && nowMs > reclaimAfterMs,
+      reclaimable: false,
     };
   });
 }

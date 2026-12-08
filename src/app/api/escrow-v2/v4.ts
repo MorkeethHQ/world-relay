@@ -31,7 +31,7 @@ import {
 import { escrowV2DeadlineFor, escrowV2MaxConcurrent, usdToUnits } from "@/lib/escrow-v2";
 import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { USDC_ADDRESS } from "@/lib/contracts";
-import { decidedFrom } from "@/lib/claim-epoch";
+import { decidedFrom, hasAcceptedProof } from "@/lib/claim-epoch";
 import { lockPaymentClaim, markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
 import { recordCompletion, getReputation } from "@/lib/reputation";
@@ -79,11 +79,16 @@ function adminOk(secret: unknown): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+function matchesRefundDeposit(task: Task, record: NonNullable<Awaited<ReturnType<typeof getFavourRecord>>>): boolean {
+  return record.funder.toLowerCase() === task.poster.toLowerCase() &&
+    record.amount === usdToUnits(task.bountyUsdc) && record.token.toLowerCase() === USDC_ADDRESS.toLowerCase();
+}
+
 /** Books a verified payout exactly once (same side effects as the V2_1 release). */
 async function bookRelease(task: Task, txHash: string, id: `0x${string}`, gross: bigint, feeBps: number) {
   const payout = await readFavourPayout(txHash, id, addressFor(task));
   const expected = splitFee(gross, feeBps);
-  if (!payout || !task.claimant || payout.recipient.toLowerCase() !== task.claimant.toLowerCase() ||
+  if (!hasAcceptedProof(task) || !payout || !task.claimant || payout.recipient.toLowerCase() !== task.claimant.toLowerCase() ||
       gross !== usdToUnits(task.bountyUsdc) || payout.net !== expected.net || payout.fee !== expected.fee) return null;
   const paidUsdc = Number(payout.net) / 1_000_000;
   const updated = await markEscrowV2Settled(task, txHash, paidUsdc);
@@ -304,14 +309,15 @@ export async function handleV4(
         return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet, try again shortly" }, { status: 409 });
       }
       const updated = await bookRelease(task, confirmed, id, rec.amount, rec.feeBps);
-      return NextResponse.json({ released: !!updated }, { status: updated ? 200 : 409 });
+      return NextResponse.json(updated ? { released: true } : { released: false, error: "The chain shows payment. The app could not match it to an accepted proof and needs to reconcile it." }, { status: updated ? 200 : 409 });
     }
 
     case "prepare-refund": {
       if (!task.escrowV2Address || !id) return NextResponse.json({ error: "Not a funded favour" }, { status: 400 });
       const rec = await getFavourRecord(id, address);
       const nowS = BigInt(Math.floor(Date.now() / 1000));
-      if (!rec || rec.status !== FavourStatus.Funded || nowS <= rec.deadline) {
+      if (!rec || rec.status !== FavourStatus.Funded || nowS <= rec.deadline ||
+          (!task.escrowTxHash && !matchesRefundDeposit(task, rec))) {
         return NextResponse.json({ error: "Escrow is not refundable yet" }, { status: 409 });
       }
       return NextResponse.json({ rail: FAVOUR_POTS_VERSION, payload: buildRefundFavourTx(id, address), amount: rec.amount.toString() });
@@ -321,7 +327,8 @@ export async function handleV4(
       if (!task.escrowV2Address || !id) return NextResponse.json({ error: "Not a funded favour" }, { status: 400 });
       if (task.escrowV2RefundTx) return NextResponse.json({ refunded: true, already: true });
       const rec = await getFavourRecord(id, address);
-      if (!rec || rec.status !== FavourStatus.Refunded) {
+      if (!rec || rec.status !== FavourStatus.Refunded ||
+          (!task.escrowTxHash && !matchesRefundDeposit(task, rec))) {
         return NextResponse.json({ refunded: false, error: "Chain does not show Refunded" }, { status: 409 });
       }
       let confirmed = await findPotsEventTx(EVENT_FAVOUR_REFUNDED, id, address);

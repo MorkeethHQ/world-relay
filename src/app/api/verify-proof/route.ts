@@ -6,7 +6,7 @@ import { recordCompanyEvidence, getCompanyCompletion } from "@/lib/company-revie
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, submitProof, completeTask, setAttestationHash, setFollowUp, spawnRecurringTask, markSettled, markSettlementPending } from "@/lib/store";
 import { boundEscrowOpen, decidedFrom } from "@/lib/claim-epoch";
-import { getEscrowV2Record } from "@/lib/escrow-v2";
+import { EscrowV2Status, getEscrowV2Record } from "@/lib/escrow-v2";
 import { verifyProof, verifyProofConsensus, verifyProofStub } from "@/lib/verify-proof";
 import { personTip } from "@/lib/proof-tip";
 import type { ConsensusResult } from "@/lib/verify-proof";
@@ -33,7 +33,7 @@ import { getCampaign } from "@/lib/campaigns";
 import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { recordReferralActivation } from "@/lib/referral";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
-import { toApiTask } from "@/lib/task-serializer";
+import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
 import { recordPointsOwed } from "@/lib/points-owed";
 import { buildContribution, checkCompletedTask, claimCompletionSlot, recordTaskCompletion } from "@/lib/completions";
 import { getPublishedCampaign, kindOfTask, recordCampaignResult, shortAddress } from "@/lib/campaign-drafts";
@@ -395,18 +395,19 @@ export async function POST(req: NextRequest) {
   // An open favour with a funded v2/v3 escrow on it pays one wallet, read
   // from the chain. Only that wallet may take it (FAVOUR14 round 1, finding 10).
   let boundPayee: string | null = null;
-  if (task.status === "open" && boundEscrowOpen(task)) {
+  if (boundEscrowOpen(task)) {
     const record = await getEscrowV2Record(taskId, task.escrowV2Address as `0x${string}`).catch(() => null);
     if (!record) return NextResponse.json({ error: "Could not check this favour's payment. Try again shortly." }, { status: 503 });
+    if (record.status !== EscrowV2Status.Funded) return NextResponse.json({ error: "This escrow is no longer funded." }, { status: 409 });
     if (!submitter || record.recipient.toLowerCase() !== String(submitter).toLowerCase()) {
       return NextResponse.json({ error: "Payment locked to another helper", message: "This favour's payment is locked to the helper who first took it. It cannot pay anyone else." }, { status: 409 });
     }
     boundPayee = record.recipient;
   }
 
-  const proofImageUrls = await Promise.all(
-    proofImages.map((img: string, i: number) => uploadProofImage(img, taskId, i))
-  );
+  const proofImageUrls = isHiddenTask(task)
+    ? proofImages.map((img: string) => `data:image/jpeg;base64,${img.replace(/^data:image\/\w+;base64,/, "")}`)
+    : await Promise.all(proofImages.map((img: string, i: number) => uploadProofImage(img, taskId, i)));
   const savedProof = await submitProof(
     taskId,
     proofImageUrls[0] || null,
@@ -439,7 +440,7 @@ export async function POST(req: NextRequest) {
 
   // A private Welcome instance is one person's. The live feed reaches guests,
   // so it never carries one (FAVOUR14 round 1, finding 6).
-  if (!task.welcomeFor) broadcastEvent("task:proof", {
+  if (!isHiddenTask(savedProof) && !isHiddenTask(task)) broadcastEvent("task:proof", {
     taskId,
     description: task.description.slice(0, 60),
     location: task.location,
@@ -889,7 +890,8 @@ export async function POST(req: NextRequest) {
 
   // On-chain attestation (non-critical, after payment)
   let attestationTxHash: string | null = null;
-  if (result.verdict === "pass" || result.verdict === "flag") {
+  const attestationTask = !isHiddenTask(task) && (result.verdict === "pass" || result.verdict === "flag") ? await getTask(taskId) : null;
+  if (attestationTask && !isHiddenTask(attestationTask) && (result.verdict === "pass" || result.verdict === "flag")) {
     attestationTxHash = await postAttestation(
       taskId,
       task.description,
@@ -932,7 +934,7 @@ export async function POST(req: NextRequest) {
     fireWebhook(finalTask).catch(console.error);
   }
 
-  if (!task.welcomeFor) broadcastEvent("task:verified", {
+  if (finalTask && !isHiddenTask(task) && !isHiddenTask(finalTask)) broadcastEvent("task:verified", {
     taskId,
     description: task.description.slice(0, 60),
     location: task.location,

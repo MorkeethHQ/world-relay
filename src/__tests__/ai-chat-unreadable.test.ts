@@ -23,6 +23,16 @@ describe("an unreadable model answer is not a decision", () => {
     reply.text = '{"reasoning":"x"}';
     expect((await mediateDispute(task, null, "")).unavailable).toBe(true);
   });
+  it.each(['{"approved":true,"reasoning":"ok"}', '{"approved":true,"reasoning":"ok","confidence":"0.9"}'])(
+    "dispute: approval needs a valid confidence (%s)", async (text) => {
+      reply.text = text;
+      expect((await mediateDispute(task, null, "")).unavailable).toBe(true);
+    },
+  );
+  it("follow-up: an approval with confidence outside the unit interval is unavailable", async () => {
+    reply.text = '{"verdict":"pass","reasoning":"ok","confidence":1.1}';
+    expect((await evaluateFollowUp(task, [], "", { reasoning: "", confidence: 0.5 })).unavailable).toBe(true);
+  });
   it("dispute: a real boolean still decides", async () => {
     reply.text = '{"approved":true,"reasoning":"ok","confidence":0.9}';
     const v = await mediateDispute(task, null, "");

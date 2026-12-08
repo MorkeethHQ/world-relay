@@ -37,7 +37,7 @@ async function funded(version: number) {
   const r = await row(t.id);
   Object.assign(r, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: version });
   await put(t.id, r);
-  const saved = await submitProof(t.id, "url", "TEST DATA proof", null, ANA);
+  const saved = await submitProof(t.id, "url", "TEST DATA proof", null, ANA, undefined, { boundPayee: ANA });
   return { id: t.id, ps: saved!.proofSubmissionId! };
 }
 

@@ -483,13 +483,13 @@ export async function submitProof(
       // person's work.
       if (task.status === "claimed" && submitter && !sameHolder(task.claimant, submitter)) return false;
       if (task.status === "claimed" && opts?.claimId !== undefined && (task.claimId ?? null) !== opts.claimId) return false;
+      if (!canPayClaimant(task, submitter ?? "", opts?.boundPayee)) return false;
       if (task.status === "open") {
         // An open task has no claimant yet. Proof may attach only if the submitter
         // is claiming it in the same step (verify-proof always passes a submitter;
         // the XMTP flow requires a prior CLAIM). Without one there is no claimant
         // to verify or pay, so reject rather than orphan the proof.
         if (!submitter) return false;
-        if (!canPayClaimant(task, submitter, opts?.boundPayee)) return false;
         startClaim(task, submitter, verificationLevel);
       }
       // A new proof starts with no verdict and no follow-up: the old flag and
@@ -709,7 +709,7 @@ export async function markEscrowV2Settled(
 ): Promise<Task | null> {
   const redis = getRedis();
   if (!redis) throw new Error("Task storage is unavailable");
-  if (!task.claimant || !task.escrowV2Address || task.escrowV2Version == null) return null;
+  if (!hasAcceptedProof(task) || !task.claimant || !task.escrowV2Address || task.escrowV2Version == null) return null;
   const changed = await redis.eval(
     `local raw = redis.call('GET', KEYS[1])
      if not raw then return 0 end
@@ -718,6 +718,9 @@ export async function markEscrowV2Settled(
      if row.rewardType ~= 'usdc-v2' or present(row.settlementTx) or present(row.escrowV2RefundTx) then return 0 end
      if row.claimant ~= ARGV[1] or row.escrowV2Address ~= ARGV[2] or tostring(row.escrowV2Version) ~= ARGV[3] then return 0 end
      if row.bountyUsdc ~= tonumber(ARGV[4]) then return 0 end
+     if row.status ~= 'completed' or not present(row.verificationResult) or row.verificationResult.verdict ~= 'pass' then return 0 end
+     if (present(row.claimId) and row.claimId or '') ~= ARGV[7] then return 0 end
+     if (present(row.proofSubmissionId) and row.proofSubmissionId or '') ~= ARGV[8] then return 0 end
      row.status = 'completed'
      row.pendingRelease = false
      row.settlementTx = ARGV[5]
@@ -726,7 +729,7 @@ export async function markEscrowV2Settled(
      redis.call('SET', KEYS[1], cjson.encode(row))
      return 1`,
     [`${TASK_PREFIX}${task.id}`],
-    [task.claimant, task.escrowV2Address, String(task.escrowV2Version), String(task.bountyUsdc), releaseTxHash, String(paidUsdc)]
+    [task.claimant, task.escrowV2Address, String(task.escrowV2Version), String(task.bountyUsdc), releaseTxHash, String(paidUsdc), task.claimId ?? "", task.proofSubmissionId ?? ""]
   );
   if (changed !== 1) return null;
   const updated = await getTask(task.id);
@@ -735,28 +738,25 @@ export async function markEscrowV2Settled(
   return updated;
 }
 
-export async function markEscrowV2Refunded(
-  task: Task,
-  refundTxHash: string
-): Promise<boolean> {
-  const redis = getRedis();
-  if (!redis || !task.escrowV2Address || task.escrowV2Version == null || !task.escrowTxHash) return false;
-  const changed = await redis.eval(
-    `local raw = redis.call('GET', KEYS[1])
-     if not raw then return 0 end
-     local row = cjson.decode(raw)
-     local function present(v) return v and v ~= cjson.null end
-     if row.rewardType ~= 'usdc-v2' or present(row.settlementTx) or present(row.escrowV2RefundTx) then return 0 end
-     if row.escrowV2Address ~= ARGV[1] or tostring(row.escrowV2Version) ~= ARGV[2] or row.escrowTxHash ~= ARGV[3] then return 0 end
-     row.escrowV2RefundTx = ARGV[4]
-     row.pendingRelease = false
-     if row.status ~= 'completed' then row.status = 'expired' end
-     redis.call('SET', KEYS[1], cjson.encode(row))
-     return 1`,
-    [`${TASK_PREFIX}${task.id}`],
-    [task.escrowV2Address, String(task.escrowV2Version), task.escrowTxHash, refundTxHash]
-  );
-  return changed === 1;
+export async function markEscrowV2Refunded(task: Task, refundTxHash: string): Promise<boolean> {
+  const { escrowV2Address: address, escrowV2Version: version } = task;
+  if (!address || version == null) return false;
+  const updated = await mutateTask(task.id, (row) => {
+    if (row.rewardType !== "usdc-v2" || row.settlementTx || row.escrowV2RefundTx) return false;
+    if (row.poster !== task.poster || row.bountyUsdc !== task.bountyUsdc) return false;
+    if (row.escrowV2Address && row.escrowV2Address.toLowerCase() !== address.toLowerCase()) return false;
+    if (row.escrowV2Version != null && row.escrowV2Version !== version) return false;
+    if (task.escrowTxHash && row.escrowTxHash !== task.escrowTxHash) return false;
+    // A verified refund can pin a legacy deposit even when its old funding
+    // transaction is outside the log scan. Never invent a funding hash.
+    row.escrowV2Address = address;
+    row.escrowV2Version = version;
+    row.escrowV2RefundTx = refundTxHash;
+    row.pendingRelease = false;
+    if (row.status !== "completed") row.status = "expired";
+    return true;
+  });
+  return updated !== null;
 }
 
 // PATCH sets only the agent, onto the row as it is now (FAVOUR12 round 2,

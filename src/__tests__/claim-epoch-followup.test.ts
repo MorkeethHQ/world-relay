@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const POSTER = "0x2222222222222222222222222222222222222222";
 const HELPER = "0xcccccccccccccccccccccccccccccccccccccccc";
 const OTHER = "0xdddddddddddddddddddddddddddddddddddddddd";
-const h = vi.hoisted(() => ({ verdict: "flag", proofRefused: false, verdictRefused: false, completeCalls: [] as unknown[], credits: 0, posted: [] as unknown[][], takeOver: false, broadcasts: [] as string[], boundTo: "", proofOpts: [] as unknown[] }));
+const h = vi.hoisted(() => ({ verdict: "flag", proofRefused: false, verdictRefused: false, completeCalls: [] as unknown[], credits: 0, attestations: 0, uploaded: 0, posted: [] as unknown[][], takeOver: false, broadcasts: [] as string[], boundTo: "", proofOpts: [] as unknown[] }));
 let storedTask: any = null;
 
 vi.mock("@/lib/store", () => ({
@@ -59,11 +59,11 @@ vi.mock("@/lib/ai-chat", () => ({ generateFollowUpQuestion: async () => {
 } }));
 vi.mock("@/lib/notifications", () => ({ notifyProofSubmitted: async () => {}, notifyVerified: async () => {}, notifyFlagged: async () => {}, notifyPaymentReleased: async () => {} }));
 vi.mock("@/lib/notifications-store", () => ({ addNotification: async () => {} }));
-vi.mock("@/lib/attestation", () => ({ postAttestation: async () => null }));
+vi.mock("@/lib/attestation", () => ({ postAttestation: async () => { h.attestations++; return null; } }));
 vi.mock("@/lib/webhooks", () => ({ fireWebhook: async () => {} }));
 vi.mock("@/lib/sse", () => ({ broadcastEvent: (e: string) => { h.broadcasts.push(e); } }));
 vi.mock("@/lib/escrow-v2", async (orig) => ({ ...(await (orig() as Promise<any>)), getEscrowV2Record: async () => ({ status: 1, recipient: h.boundTo }) }));
-vi.mock("@/lib/image-upload", () => ({ uploadProofImage: async () => "https://example.test/p.jpg" }));
+vi.mock("@/lib/image-upload", () => ({ uploadProofImage: async () => { h.uploaded++; return "https://example.test/p.jpg"; } }));
 vi.mock("@/lib/track", () => ({ trackEvent: async () => {} }));
 vi.mock("@/lib/company-review", () => ({
   getCompanyCompletion: async () => null,
@@ -74,18 +74,18 @@ vi.mock("@/lib/referral", () => ({ recordReferralActivation: async () => {} }));
 import { POST } from "@/app/api/verify-proof/route";
 import { issueSessionToken, SESSION_COOKIE } from "@/lib/session";
 
-const submit = () =>
+const submit = (extra: object = {}) =>
   POST(new Request("http://localhost/api/verify-proof", {
     method: "POST",
     headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${issueSessionToken(HELPER, Date.now())}` },
-    body: JSON.stringify({ proofConsent: true, taskId: "t1", submitter: HELPER, proofNote: "the shelf is full" }),
+    body: JSON.stringify({ proofConsent: true, taskId: "t1", submitter: HELPER, proofNote: "the shelf is full", ...extra }),
   }) as any);
 
 beforeEach(() => {
   process.env.SESSION_SECRET = "test-secret";
   process.env.ANTHROPIC_API_KEY = "test-key";
   delete process.env.OPENROUTER_API_KEY;
-  h.verdict = "flag"; h.proofRefused = false; h.posted = []; h.takeOver = false; h.broadcasts = []; h.boundTo = ""; h.proofOpts = []; h.verdictRefused = false; h.completeCalls = []; h.credits = 0;
+  h.verdict = "flag"; h.proofRefused = false; h.posted = []; h.takeOver = false; h.broadcasts = []; h.boundTo = ""; h.proofOpts = []; h.verdictRefused = false; h.completeCalls = []; h.credits = 0; h.attestations = 0; h.uploaded = 0;
   storedTask = {
     id: "t1", poster: POSTER, claimant: null, category: "social", description: "Check the shelf", location: "Paris",
     lat: null, lng: null, bountyUsdc: 10, deadline: new Date(Date.now() + 86400000).toISOString(), status: "open",
@@ -158,3 +158,24 @@ it("a funded paid project review reaches payment and History with no points", as
   expect(storedTask).toMatchObject({ status: "completed", pendingRelease: true });
   expect(h.credits).toBe(1); // History only.
 });
+
+
+it("refuses a claimed proof when the bound deposit pays another wallet", async () => {
+  Object.assign(storedTask, {
+    claimant: HELPER, status: "claimed", rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32),
+    escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: 3,
+  });
+  h.boundTo = OTHER;
+  expect((await submit()).status).toBe(409);
+  expect(h.proofOpts).toHaveLength(0);
+});
+
+it.each([{ welcomeFor: HELPER }, { hiddenAt: "2026-12-08T19:00:00Z" }])(
+  "keeps private proof media, events and attestations out of public services", async (visibility) => {
+    Object.assign(storedTask, visibility);
+    expect((await submit({ proofImages: ["/9j/AAAA"] })).status).toBe(200);
+    expect(h.uploaded).toBe(0);
+    expect(h.attestations).toBe(0);
+    expect(h.broadcasts).toEqual([]);
+  },
+);

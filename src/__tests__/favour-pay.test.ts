@@ -319,6 +319,16 @@ describe("the money path on the existing escrow-v2 route", () => {
     expect(again.slots[0].taskId).toBe("t2");
   });
 
+  it("keeps the builder's refund action available on an expired reviewed slot", async () => {
+    await twoSlots();
+    await fundOnChain("t1", R1, 2);
+    Object.assign(tasks.get("t1")!, { status: "completed", pendingRelease: true, deadline: "2020-01-01T00:00:00Z" });
+    chain.records.get("t1")!.deadline = BigInt(1_600_000_000);
+    viewer.wallet = BUILDER;
+    const body = await (await payGET(req(`http://localhost/api/projects/${P}/pay`), params)).json();
+    expect(body.slots.find((s: { taskId: string }) => s.taskId === "t1")).toMatchObject({ state: "reviewed", reclaimable: true });
+  });
+
   it("RELEASE per review: the builder releases one slot; the other stays funded", async () => {
     await twoSlots();
     await fundOnChain("t1", R1, 2);
@@ -339,6 +349,7 @@ describe("the money path on the existing escrow-v2 route", () => {
     await twoSlots();
     await fundOnChain("t1", R1, 2);
     chain.records.get("t1")!.status = 2;
+    Object.assign(tasks.get("t1")!, { status: "completed", verificationResult: { verdict: "pass" } });
     await escrow({ action: "verify-released", taskId: "t1", txHash: TX });
     const first = tasks.get("t1")!.settlementTx;
     expect((await escrow({ action: "prepare-release", taskId: "t1", poster: BUILDER.toLowerCase() })).status).toBe(409);

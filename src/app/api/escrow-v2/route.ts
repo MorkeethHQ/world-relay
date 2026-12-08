@@ -199,13 +199,14 @@ export async function POST(req: NextRequest) {
   if (!escrowV2Enabled() && action === "prepare-fund") return dark();
   let task = await getTask(taskId);
   if (task?.escrowTxHash && task.rewardType === "usdc-v2" && !hasEscrowBinding(task)) return bindingNeedsReview();
-  if (task && (action === "prepare-fund" || action === "verify-funded")) {
-    try { task = await resolveFundingTarget(task, action); }
+  const refundRecovery = action === "prepare-refund" || action === "verify-refunded";
+  if (task && (action === "prepare-fund" || action === "verify-funded" || refundRecovery)) {
+    try { task = await resolveFundingTarget(task, action === "prepare-fund" ? action : "verify-funded"); }
     catch { return fundingCheckUnavailable(); }
   }
   if (!escrowV2Enabled() && (!task || !hasEscrowBinding(task))) return dark();
   if (task?.rewardType === "usdc-v2" && action !== "prepare-fund" &&
-      action !== "verify-funded" && (!task.escrowTxHash || !hasEscrowBinding(task))) {
+      action !== "verify-funded" && (!hasEscrowBinding(task) || (!task.escrowTxHash && !refundRecovery))) {
     return bindingNeedsReview();
   }
   if (task && isV4Task(task)) return handleV4(req, action, task, body);
@@ -386,8 +387,8 @@ export async function POST(req: NextRequest) {
       if (!confirmedTx) {
         return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet — try again shortly" }, { status: 409 });
       }
-      if (!task.claimant || record.recipient.toLowerCase() !== task.claimant.toLowerCase() || record.amount !== usdToUnits(task.bountyUsdc)) {
-        return NextResponse.json({ released: false, error: "Confirmed payout differs from the task. Payment accounting needs review." }, { status: 409 });
+      if (!hasAcceptedProof(task) || !task.claimant || record.recipient.toLowerCase() !== task.claimant.toLowerCase() || record.amount !== usdToUnits(task.bountyUsdc)) {
+        return NextResponse.json({ released: false, error: "The chain shows payment. The app could not match it to an accepted proof and needs to reconcile it." }, { status: 409 });
       }
       const paidUsdc = Number(record.amount) / 1_000_000;
       const updated = await markEscrowV2Settled(task, confirmedTx, paidUsdc);
@@ -434,7 +435,8 @@ export async function POST(req: NextRequest) {
       }
       const record = await getEscrowV2Record(taskId, pinnedAddress(task));
       const nowS = BigInt(Math.floor(Date.now() / 1000));
-      if (!record || record.status !== EscrowV2Status.Funded || nowS <= record.deadline) {
+      if (!record || record.status !== EscrowV2Status.Funded || nowS <= record.deadline ||
+          (!task.escrowTxHash && (record.funder.toLowerCase() !== task.poster.toLowerCase() || record.amount !== usdToUnits(task.bountyUsdc)))) {
         return NextResponse.json({ error: "Escrow is not refundable yet" }, { status: 409 });
       }
       return NextResponse.json({
@@ -457,7 +459,8 @@ export async function POST(req: NextRequest) {
       }
       const address = pinnedAddress(task);
       const record = await getEscrowV2Record(taskId, address);
-      if (!record || record.status !== EscrowV2Status.Refunded) {
+      if (!record || record.status !== EscrowV2Status.Refunded ||
+          (!task.escrowTxHash && (record.funder.toLowerCase() !== task.poster.toLowerCase() || record.amount !== usdToUnits(task.bountyUsdc)))) {
         return NextResponse.json({ refunded: false, error: "Chain does not show Refunded" }, { status: 409 });
       }
       let confirmedTx = await findEscrowV2EventTx(taskId, ESCROW_V2_EVENT_REFUNDED, address);

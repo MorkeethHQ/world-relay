@@ -285,7 +285,8 @@ describe("completeTask", () => {
       const raw = JSON.parse(mockStore.get(`task:${task.id}`)!);
       Object.assign(raw, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: version });
       mockStore.set(`task:${task.id}`, JSON.stringify(raw));
-      await submitProof(task.id, "url", "bad proof");
+      const helper = "0x244eee7101fee95d5040452d235dea5a5baa786b";
+      await submitProof(task.id, "url", "bad proof", null, helper, undefined, { boundPayee: helper });
       const result = await completeTask(task.id, { verdict: "fail", reasoning: "no", confidence: 0.3 }, await decisionFor(task.id));
       expect(result!.status).toBe("claimed");
       expect(result!.claimant).toBe("0x244eee7101fee95d5040452d235dea5a5baa786b");
@@ -472,7 +473,7 @@ describe("a bound funded favour stays with its helper on every decline", () => {
     const raw = JSON.parse(mockStore.get(`task:${task.id}`)!);
     Object.assign(raw, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: version });
     mockStore.set(`task:${task.id}`, JSON.stringify(raw));
-    await submitProof(task.id, "url", "unclear proof", null, ANA);
+    await submitProof(task.id, "url", "unclear proof", null, ANA, undefined, { boundPayee: ANA });
     await completeTask(task.id, { verdict: "flag", reasoning: "unclear", confidence: 0.5 }, await decisionFor(task.id));
     return task.id;
   }
@@ -500,7 +501,7 @@ describe("a bound funded favour stays with its helper on every decline", () => {
     const id = await flaggedBound(3);
     await posterConfirm(id, false, await decisionFor(id));
     expect(await claimTask(id, BEN)).toBeNull();
-    await submitProof(id, "url2", "clear proof", null, ANA);
+    await submitProof(id, "url2", "clear proof", null, ANA, undefined, { boundPayee: ANA });
     const done = await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.95 }, await decisionFor(id));
     expect(done!.status).toBe("completed");
     expect(done!.claimant).toBe(ANA);

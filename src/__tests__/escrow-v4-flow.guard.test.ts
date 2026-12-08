@@ -377,6 +377,16 @@ describe("D. release", () => {
     expect(chain.withdrawn).toBe(1);
   });
 
+  it("reports a confirmed payout without accepted proof as needing reconciliation", async () => {
+    seed({ ...pinned, status: "claimed", verificationResult: null });
+    chain.favour = funded({ status: 2 });
+    chain.eventTx = TX;
+    const result = await post({ action: "verify-released", taskId: "fav-1" });
+    expect(result.status).toBe(409);
+    expect(recordCompletion).not.toHaveBeenCalled();
+    expect(tasks.get("fav-1")?.settlementTx).toBeFalsy();
+  });
+
   it("does not credit the listed helper when the confirmed payout names a different recipient", async () => {
     seed(pinned);
     chain.favour = funded({ status: 2 });

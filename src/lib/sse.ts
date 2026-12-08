@@ -1,4 +1,6 @@
 import { getRedis } from "./redis";
+import { getTask } from "./store";
+import { isHiddenTask } from "./task-visibility";
 
 export type SSEEventType =
   | "task:created"
@@ -79,7 +81,12 @@ export async function getRecentEvents(since: number): Promise<Array<{ type: SSEE
       const parsed = typeof item === "string" ? JSON.parse(item) : item;
       if (parsed.ts > since) events.push(parsed);
     }
-    return events.reverse();
+    const taskIds = [...new Set(events.map((event) => event.data.taskId))];
+    const visible = new Set((await Promise.all(taskIds.map(async (id) => {
+      const task = await getTask(id);
+      return task && !isHiddenTask(task) ? id : null;
+    }))).filter(Boolean));
+    return events.reverse().filter((event) => visible.has(event.data.taskId));
   } catch {
     return [];
   }

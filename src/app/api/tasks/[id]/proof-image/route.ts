@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTask } from "@/lib/store";
+import { getAuthedAddress } from "@/lib/session";
+import { isHiddenTask, viewerRole } from "@/lib/task-serializer";
+import { sameWallet } from "@/lib/public-id";
 
 // Streams a task's proof image. Task JSON no longer carries base64 blobs
 // (see src/lib/task-serializer.ts); this endpoint is what those URLs point at.
@@ -12,8 +15,14 @@ export async function GET(
 ) {
   const { id } = await params;
   const task = await getTask(id);
-  // A Welcome instance is private to its owner; its proof is never served here.
-  if (!task || task.welcomeFor) return new NextResponse("Not found", { status: 404 });
+  if (!task) return new NextResponse("Not found", { status: 404 });
+  const privateProof = isHiddenTask(task);
+  if (privateProof) {
+    const viewer = getAuthedAddress(req, Date.now());
+    const role = viewerRole(task, viewer);
+    const allowed = task.welcomeFor ? sameWallet(task.welcomeFor, viewer) : role.isOwnTask || role.isClaimant;
+    if (!allowed) return new NextResponse("Not found", { status: 404 });
+  }
 
   const idx = Math.max(0, Math.trunc(Number(new URL(req.url).searchParams.get("i")) || 0));
   const src = task.proofImages?.[idx] ?? (idx === 0 ? task.proofImageUrl : null);
@@ -22,7 +31,11 @@ export async function GET(
   // Already an external URL (not an inline blob): send the client there.
   // An absolute URL (blob storage) or, in the local fixture, a path on this
   // site. A bare path made redirect() throw and the card showed no photo.
-  if (!src.startsWith("data:")) return NextResponse.redirect(new URL(src, req.url));
+  if (!src.startsWith("data:")) {
+    const redirect = NextResponse.redirect(new URL(src, req.url));
+    if (privateProof) redirect.headers.set("Cache-Control", "private, no-store");
+    return redirect;
+  }
 
   const match = src.match(/^data:([^;,]+);base64,([\s\S]+)$/);
   if (!match) return new NextResponse("Unsupported proof image encoding", { status: 415 });
@@ -31,7 +44,7 @@ export async function GET(
 
   // A terminal task's proof never changes; a live task's proof can be cleared
   // and resubmitted (fail/flag), so keep its cache window short.
-  const cacheControl = TERMINAL_STATUSES.has(task.status)
+  const cacheControl = privateProof ? "private, no-store" : TERMINAL_STATUSES.has(task.status)
     ? "public, max-age=3600, s-maxage=86400"
     : "public, max-age=0, s-maxage=60, stale-while-revalidate=300";
 

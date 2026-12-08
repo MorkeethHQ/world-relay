@@ -95,7 +95,7 @@ export async function POST(
     // The person's History row, from the snapshot taken before the verdict was applied.
     if (updated) await recordLatePassHistory(task).catch(console.error);
 
-    if (proofBase64Array) {
+    if (proofBase64Array && !isHiddenTask(task) && !isHiddenTask(updated)) {
       const txHash = await postAttestation(
         id, task.description, proofBase64Array[0].slice(0, 100), "pass", verdict.confidence
       ).catch(() => null);
@@ -126,7 +126,7 @@ export async function POST(
     fireWebhook(finalTask).catch(console.error);
   }
 
-  if (!isHiddenTask(task) && (!finalTask || !isHiddenTask(finalTask))) broadcastEvent("task:verified", {
+  if (finalTask && !isHiddenTask(task) && !isHiddenTask(finalTask)) broadcastEvent("task:verified", {
     taskId: id,
     description: task.description.slice(0, 60),
     location: task.location,

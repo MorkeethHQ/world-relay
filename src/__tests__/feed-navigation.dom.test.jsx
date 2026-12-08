@@ -26,7 +26,8 @@ const projectTask=task('project_review','draft_one'),boardTask=task('board_revie
 const campaign={id:'draft_one',status:'published',company:'SYNTHETIC Project',productName:'SYNTHETIC Project',productUrl:'https://example.invalid/test',pieces:[{kind:'review',count:10}],pieceTaskIds:{review:projectTask.id},brief:'Try one synthetic feature and return with a useful finding about what happened.',rewardPerPiecePoints:10,proposedPoolUsdc:0,reviewRule:'ai_and_jury',companyChecked:false};
 const projectTaskTwo=task('project_review_two','draft_two');
 const campaignTwo={...campaign,id:'draft_two',company:'SYNTHETIC Second Project',productName:'SYNTHETIC Second Project',pieceTaskIds:{review:projectTaskTwo.id}};
-let host,root,calls,verification,unexpected,completed;
+const paidTask={...task('paid_review','draft_one'),status:'claimed',claimant:ALICE,isClaimant:true,rewardType:'usdc-v2',escrowTxHash:'0xfunded',escrowV2Version:3,escrowV2Address:'0x'+'ab'.repeat(20)};
+let host,root,calls,verification,unexpected,completed,paidSlots;
 const flush=async()=>{await act(async()=>{await new Promise(r=>setTimeout(r,5));});};
 const button=(text)=>[...host.querySelectorAll('button')].find(n=>n.textContent.trim()===text);
 const click=async(text)=>{const b=button(text);expect(b,'button '+text+' in '+host.textContent.slice(-1600)).toBeTruthy();expect(b.disabled).toBe(false);await act(async()=>b.click());await flush();};
@@ -36,11 +37,13 @@ beforeEach(async()=>{
  window.history.replaceState({},'','/?campaign=project-reviews&project=draft_one');window.scrollTo=()=>{};
  vi.stubGlobal('EventSource',class{addEventListener(){}close(){}});
  vi.stubGlobal('IntersectionObserver',class{observe(){}unobserve(){}disconnect(){}});
- calls=[];unexpected=[];completed=[];verification={verification:{verdict:'pass',reasoning:'SYNTHETIC accepted by API fixture'},pointsAwarded:5};
+ calls=[];unexpected=[];completed=[];paidSlots=null;verification={verification:{verdict:'pass',reasoning:'SYNTHETIC accepted by API fixture'},pointsAwarded:5};
  vi.stubGlobal('fetch',vi.fn(async(path,options={})=>{
   calls.push({path:String(path),method:options.method??'GET',body:options.body?JSON.parse(options.body):null});
   if(path==='/api/tasks')return Response.json({tasks:[projectTask,projectTaskTwo,boardTask]});
   if(path==='/api/campaigns/company')return Response.json({campaigns:[campaign,campaignTwo]});
+  if(/^\/api\/projects\/draft_(one|two)\/pay$/.test(path))return Response.json(paidSlots??{plan:null});
+  if(path==='/api/tasks/paid_review')return Response.json({task:paidTask});
   if(path==='/api/projects')return Response.json({projects:[]});
   if(String(path).endsWith('/contributions')&&path!=='/api/me/contributions')return Response.json({intakePaused:false,owner:false,cards:[],reveals:[]});
   if(path==='/api/campaigns/company/draft_one')return Response.json({campaign});
@@ -129,4 +132,18 @@ test('actual Feed Cancel and accepted Done traverse native proof history and ref
  expect(window.history.state?.favourProjectProof).not.toBe(true);
  expect(host.textContent).toContain('Your review is accepted');expect(host.querySelectorAll('form')).toHaveLength(0);
  expect(localStorage.getItem('favour:project-finding:'+ALICE+':draft_one')).toBeNull();
+});
+
+
+test('a funded project slot opens the real consent and proof flow for that exact slot',async()=>{
+ paidSlots={plan:{perReviewUsd:2,slots:10,createdAt:''},counts:{open:9,paid:0,taken:0},slots:[],isOwner:false,mine:{taskId:paidTask.id,state:'funded'}};
+ await act(async()=>root.render(React.createElement(Feed,{key:'paid-slot',userId:ALICE,verificationLevel:'wallet'})));await flush();
+ await click('Write the paid review');
+ expect(host.querySelector('.proof-consent-panel input[type=checkbox]')).toBeTruthy();
+ expect(host.textContent).toContain('Return to project campaign');
+ expect(calls.some(({path})=>path==='/api/tasks/paid_review')).toBe(true);
+ expect(calls.find(({path})=>path==='/api/verify-proof')).toBeUndefined();
+ await enter(host.querySelector('textarea'),'I tried saving the result. It disappeared after I reloaded the page.');
+ await submitProof();
+ expect(calls.find(({path})=>path==='/api/verify-proof')?.body).toMatchObject({taskId:paidTask.id,proofConsent:true});
 });
