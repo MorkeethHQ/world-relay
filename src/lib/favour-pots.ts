@@ -1,4 +1,4 @@
-import { isRefundReverted } from "./escrow-refund-attempt";
+import { refundRetryReady } from "./escrow-refund-attempt";
 import { campaignPayoutsHeld, campaignPayoutHoldMessage } from "./campaign-payout-hold";
 /**
  * FavourPots rail (version 4): FAVOUR v3 money on World Chain mainnet.
@@ -443,8 +443,8 @@ export async function serverRefundFavour(
   return receipt?.transactionHash === hash && receipt.status === "success" ? hash : null;
 }
 
-export function favourRefundReverted(hash: `0x${string}`): Promise<boolean> {
-  return isRefundReverted(hash, (tx) => publicClient().getTransactionReceipt({ hash: tx }));
+export function favourRefundRetryReady(attempt: Parameters<typeof refundRetryReady>[0]): Promise<boolean> {
+  return refundRetryReady(attempt, (tx) => publicClient().getTransactionReceipt({ hash: tx }));
 }
 
 /** Sends accrued fees to the fee address stored on the contract. Best effort; returns null if none. */

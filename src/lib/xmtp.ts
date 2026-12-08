@@ -1,7 +1,7 @@
 import type { Task, RewardType } from "./types";
 import { rewardAmountLabel } from "./reward";
 import { addMessage } from "./messages";
-import { SHARED, type ClaimTag } from "./claim-epoch";
+import { SHARED, claimTag, type ClaimTag } from "./claim-epoch";
 import { getTask } from "./store";
 
 // Render a bare bounty number for message strings. Points tasks show "N pts",
@@ -201,7 +201,7 @@ const GROUP_INBOUND = "group-inbound";
 async function claimIsCurrent(taskId: string, claim: ClaimTag): Promise<boolean> {
   if (claim === SHARED) return true;
   const task = await getTask(taskId).catch(() => undefined);
-  return !!task && !!task.claimant && (task.claimId ?? null) === claim;
+  return !!task && !!task.claimant && claimTag(task) === claim;
 }
 
 export async function postUserMessage(
@@ -233,7 +233,7 @@ export async function postTaskCreated(task: Task): Promise<void> {
 export async function postClaimNotification(task: Task, claimantAddress: string): Promise<void> {
   await createTaskThread(task, claimantAddress);
   const short = claimantAddress.startsWith("0x") ? `${claimantAddress.slice(0, 6)}...${claimantAddress.slice(-4)}` : claimantAddress;
-  await postToThread(task.id, task.claimId ?? null, `Claimed by ${short}\n${task.description}\n📍 ${task.location} · ${rewardAmountLabel(task)}\n\nSubmit a proof photo when ready.`);
+  await postToThread(task.id, claimTag(task), `Claimed by ${short}\n${task.description}\n📍 ${task.location} · ${rewardAmountLabel(task)}\n\nSubmit a proof photo when ready.`);
 }
 
 export async function postProofSubmitted(taskId: string, claim: ClaimTag, proofNote?: string | null): Promise<void> {

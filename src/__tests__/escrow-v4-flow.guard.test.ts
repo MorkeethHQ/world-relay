@@ -53,8 +53,9 @@ vi.mock("@/lib/escrow-v2", async (importOriginal) => {
 });
 
 vi.mock("@/lib/escrow-refund-attempt", () => ({
-  readRefundAttempt: async () => null,
-  reserveRefundAttempt: async () => true,
+  refundRetryReady: async () => true,
+  readRefundAttempt: async () => ({ pending: false, hash: null, raw: null, retryAt: 0 }),
+  reserveRefundAttempt: async () => "pending:fixture",
   saveRefundHash: async () => {},
 }));
 
@@ -89,9 +90,10 @@ type StoredTask = Record<string, unknown> & { id: string };
 const tasks = new Map<string, StoredTask>();
 vi.mock("@/lib/store", () => ({
   getTask: async (id: string) => tasks.get(id),
-  lockPaymentClaim: async (id: string, expected: { claimant: string }) => {
+  lockPaymentClaim: async (id: string, expected: { claimant: string; proofSubmissionId: string | null }) => {
     const t = tasks.get(id);
     if (!t || t.settlementTx || t.escrowV2RefundTx || String(t.claimant).toLowerCase() !== expected.claimant.toLowerCase()) return null;
+    if (t.status !== "completed" || (t.verificationResult as { verdict?: string } | null)?.verdict !== "pass" || expected.proofSubmissionId !== (t.proofSubmissionId ?? null)) return null;
     t.paymentClaim = { claimId: t.claimId ?? null, recipient: t.claimant };
     return t;
   },
@@ -205,11 +207,10 @@ describe("A. routing and switch-over", () => {
   });
 
   it("a task PINNED to V2_1 keeps the V2_1 path (release payload targets V2_1, not FavourPots)", async () => {
-    seed({ status: "claimed", claimant: HELPER, escrowTxHash: TX, escrowV2Address: escrowV2Address(), escrowV2Version: 3 });
+    seed({ status: "completed", verificationResult: { verdict: "pass" }, proofSubmissionId: "approved-proof", claimant: HELPER, escrowTxHash: TX, escrowV2Address: escrowV2Address(), escrowV2Version: 3 });
     chain.v2Record = { status: 1, amount: BigInt(100_000), recipient: HELPER, funder: POSTER, deadline: BigInt(0) };
-    const res = await post({ action: "prepare-release", taskId: "fav-1", poster: POSTER });
+    const res = await post({ action: "prepare-release", taskId: "fav-1", poster: POSTER, proofSubmissionId: "approved-proof" });
     const body = await res.json();
-    // V2_1 mock record lacks a recipient, so V2_1 returns a payload to the pinned V2_1 address.
     expect(body.rail).toBeUndefined();
     expect(body.payload.transactions[0].to.toLowerCase()).toBe(escrowV2Address().toLowerCase());
   });
@@ -339,13 +340,13 @@ describe("C. verify-funded follows the chain only", () => {
 });
 
 describe("D. release", () => {
-  const pinned = { status: "claimed", claimant: HELPER, escrowTxHash: TX, escrowV2Address: "", escrowV2Version: 4 };
+  const pinned = { status: "completed", verificationResult: { verdict: "pass" }, proofSubmissionId: "approved-proof", claimant: HELPER, escrowTxHash: TX, escrowV2Address: "", escrowV2Version: 4 };
   beforeEach(() => { pinned.escrowV2Address = favourPotsAddress(); });
 
   it("poster gets releaseFavour(id, claimant)", async () => {
     seed(pinned);
     chain.favour = funded();
-    const body = await (await post({ action: "prepare-release", taskId: "fav-1", poster: POSTER, recipient: HELPER })).json();
+    const body = await (await post({ action: "prepare-release", taskId: "fav-1", poster: POSTER, recipient: HELPER, proofSubmissionId: "approved-proof" })).json();
     const d = decodeFunctionData({ abi: FAVOUR_POTS_ABI, data: body.payload.transactions[0].data });
     expect(d.functionName).toBe("releaseFavour");
     const [rid, rto] = d.args as readonly [string, string];
@@ -369,7 +370,7 @@ describe("D. release", () => {
   it("review-release with the secret: server pays the claimant, books once, withdraws fees", async () => {
     seed(pinned);
     chain.favour = funded();
-    const body = await (await post({ action: "review-release", taskId: "fav-1", secret: "s3cret-admin" })).json();
+    const body = await (await post({ action: "review-release", taskId: "fav-1", secret: "s3cret-admin", proofSubmissionId: "approved-proof" })).json();
     expect(body.released).toBe(true);
     expect(chain.released).toEqual([{ id: favourIdFor(POSTER, "fav-1"), to: HELPER }]);
     expect(recordCompletion).toHaveBeenCalledTimes(1);
@@ -401,7 +402,7 @@ describe("D. release", () => {
 
 describe("Existing funded escrows during a deployment", () => {
   const storedContract = "0x1111111111111111111111111111111111111111";
-  const pinnedTask = { status: "claimed", claimant: HELPER, escrowTxHash: TX,
+  const pinnedTask = { status: "completed", verificationResult: { verdict: "pass" }, proofSubmissionId: "approved-proof", claimant: HELPER, escrowTxHash: TX,
     escrowV2Address: storedContract, escrowV2Version: FAVOUR_POTS_VERSION };
 
   it("requires an explicit rail choice to start new FavourPots funding", async () => {
@@ -417,7 +418,7 @@ describe("Existing funded escrows during a deployment", () => {
     const { refundExpiredV4 } = await import("@/app/api/escrow-v2/v4");
     seed(pinnedTask);
     chain.favour = funded({ deadline: BigInt(Math.floor(Date.now() / 1000) - 10) });
-    const payout = await post({ action: "review-release", taskId: "fav-1", secret: "s3cret-admin" });
+    const payout = await post({ action: "review-release", taskId: "fav-1", secret: "s3cret-admin", proofSubmissionId: "approved-proof" });
     expect(payout.status).toBe(200);
     expect(pots.serverReleaseFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), HELPER, storedContract);
     expect(pots.withdrawFeesBestEffort).toHaveBeenLastCalledWith(storedContract);

@@ -22,10 +22,10 @@ vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   return {
     ...actual,
     getEscrowV2Record: vi.fn(async (id: string) => chain.records.get(id) ?? { status: 0 }),
-    verifyEscrowV2Funded: vi.fn(async (id: string, e: { recipient: string; amount: bigint; funder: string }) => {
+    verifyEscrowV2Funded: vi.fn(async (id: string, e: { recipient?: string; amount: bigint; funder: string }) => {
       const rec = chain.records.get(id);
       if (!rec) return null;
-      const ok = rec.status === 1 && rec.recipient.toLowerCase() === e.recipient.toLowerCase() && rec.funder.toLowerCase() === e.funder.toLowerCase() && rec.amount === e.amount;
+      const ok = rec.status === 1 && (!e.recipient || rec.recipient.toLowerCase() === e.recipient.toLowerCase()) && rec.funder.toLowerCase() === e.funder.toLowerCase() && rec.amount === e.amount;
       return ok ? rec : null;
     }),
     verifyEscrowV2Receipt: vi.fn(async () => false),
@@ -66,10 +66,13 @@ vi.mock("@/lib/store", () => ({
     t.claimant = claimant; t.status = "claimed"; t.claimantVerification = "wallet";
     return t;
   },
-  markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string }) => {
+  markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string; boundRecipient?: string }) => {
     const t = tasks.get(id);
     if (!t || t.rewardType !== "usdc-v2") return null;
     if (t.escrowTxHash && t.escrowV2Address) return t;
+    if (t.claimant && info.boundRecipient && String(t.claimant).toLowerCase() !== info.boundRecipient.toLowerCase()) {
+      Object.assign(t, { claimant: null, status: "open" });
+    }
     t.escrowTxHash = info.fundTxHash; t.escrowV2Address = info.contractAddress; t.escrowV2Version = info.version;
     return t;
   },
@@ -296,13 +299,16 @@ describe("the money path on the existing escrow-v2 route", () => {
     expect((await pay({ action: "prepare-fund" })).status).toBe(403);
   });
 
-  it("FUND: the app marks a slot funded only when the chain shows Funded for THAT reviewer and amount", async () => {
+  it("books a swapped slot deposit for refund but refuses release", async () => {
     await twoSlots();
-    // Wrong recipient on chain: refused.
-    chain.records.set("t1", { funder: BUILDER.toLowerCase(), recipient: R2, amount: usdToUnits(2), deadline: BigInt(2_000_000_000), status: 1 });
-    chain.eventTx = TX;
-    expect((await escrow({ action: "verify-funded", taskId: "t1", txHash: TX })).status).toBe(409);
-    expect(tasks.get("t1")!.escrowTxHash).toBeNull();
+    const id = "t1";
+    expect((await fundOnChain(id, R2, 2)).body.funded).toBe(true);
+    expect(tasks.get(id)).toMatchObject({ claimant: null, escrowTxHash: TX });
+    expect((await escrow({ action: "prepare-release", taskId: id, poster: BUILDER.toLowerCase() })).status).toBe(409);
+  });
+
+  it("removes a confirmed deposit from the funding batch", async () => {
+    await twoSlots();
     // Right record: funded.
     const ok = await fundOnChain("t1", R1, 2);
     expect(ok.body.funded).toBe(true);
@@ -317,7 +323,8 @@ describe("the money path on the existing escrow-v2 route", () => {
     await twoSlots();
     await fundOnChain("t1", R1, 2);
     await fundOnChain("t2", R2, 2);
-    const prep = await escrow({ action: "prepare-release", taskId: "t1", poster: BUILDER.toLowerCase() });
+    Object.assign(tasks.get("t1")!, { status: "completed", verificationResult: { verdict: "pass" }, proofSubmissionId: "accepted-review", pendingRelease: true });
+    const prep = await escrow({ action: "prepare-release", taskId: "t1", poster: BUILDER.toLowerCase(), proofSubmissionId: "accepted-review" });
     expect(prep.status).toBe(200);
     const d = decodeFunctionData({ abi: ESCROW_V2_ABI, data: (await prep.json()).payload.transactions[0].data });
     expect(d.functionName).toBe("release");

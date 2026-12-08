@@ -1109,7 +1109,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
         headers: { "Content-Type": "application/json" },
         // A release names the helper shown on this screen; the server refuses
         // if someone else holds the favour now.
-        body: JSON.stringify({ action: prepareAction, taskId: task.id, poster: userId, ...(prepareAction === "prepare-release" ? { recipient: task.claimant } : {}) }),
+        body: JSON.stringify({ action: prepareAction, taskId: task.id, poster: userId, ...(prepareAction === "prepare-release" ? { recipient: task.claimant, proofSubmissionId: task.proofSubmissionId ?? null } : {}) }),
       });
       const prepData = await prep.json();
       if (!prep.ok || !prepData.payload) {
@@ -1225,7 +1225,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
           <p className="text-xs text-gray-500">
             {isPots
               ? task.claimant
-                ? "When the favour is done, confirm to pay the person who did it. Once you start paying, the favour stays with them until you pay or take the refund."
+                ? "You can release the payment after the proof passes its check."
                 : "Your USDC is waiting on-chain. You can pay as soon as someone does the favour."
               : task.pendingRelease
                 ? "The proof passed verification. Confirm completion to pay the runner — the contract can only ever pay the wallet bound at funding."
@@ -1237,7 +1237,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
             size="lg"
             className="w-full min-h-[48px]"
             onClick={() => signAndVerify("prepare-release", "verify-released", "released")}
-            disabled={busy !== null || (isPots && !task.claimant)}
+            disabled={busy !== null || (task.status !== "completed" || task.verificationResult?.verdict !== "pass")}
           >
             {busy === "prepare-release" ? "Confirm in World App..." : `Confirm & release $${task.bountyUsdc}`}
           </Button>
@@ -1320,7 +1320,7 @@ function DisputeActions({ task, viewer, onAction }: { task: Task; viewer: string
       .catch(() => null);
   }, [task.id]);
 
-  if (task.companyCampaignId) return <div className="p-4 text-sm"><p>Company proofs follow the campaign review rule. Owners cannot approve their own campaign work.</p><Link href="/history" className="mt-2 inline-flex min-h-11 items-center underline">Follow the review in History</Link></div>;
+  if (task.companyCampaignId && task.rewardType !== "usdc-v2") return <div className="p-4 text-sm"><p>Company proofs follow the campaign review rule. Owners cannot approve their own campaign work.</p><Link href="/history" className="mt-2 inline-flex min-h-11 items-center underline">Follow the review in History</Link></div>;
 
   const handleConfirm = async (approved: boolean) => {
     setActing(approved ? "approve" : "reject");

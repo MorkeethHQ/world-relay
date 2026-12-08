@@ -60,12 +60,12 @@ vi.mock("@/lib/escrow-v2", async (importOriginal) => {
     ...actual,
     getEscrowV2Record: vi.fn(async () => chain.record ?? { status: 0 }),
     verifyEscrowV2Funded: vi.fn(
-      async (_taskId: string, expected: { recipient: string; amount: bigint; funder: string }) => {
+      async (_taskId: string, expected: { recipient?: string; amount: bigint; funder: string }) => {
         const rec = chain.record;
         if (!rec) return null;
         const ok =
           rec.status === 1 &&
-          rec.recipient.toLowerCase() === expected.recipient.toLowerCase() &&
+          (!expected.recipient || rec.recipient.toLowerCase() === expected.recipient.toLowerCase()) &&
           rec.funder.toLowerCase() === expected.funder.toLowerCase() &&
           rec.amount === expected.amount;
         return ok ? rec : null;
@@ -107,10 +107,11 @@ vi.mock("@/lib/store", () => ({
     tasks.set(task.id, task);
     return task;
   },
-  markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string }) => {
+  markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string; boundRecipient?: string }) => {
     const t = tasks.get(id);
     if (!t || t.rewardType !== "usdc-v2") return null;
     if (t.escrowTxHash && t.escrowV2Address) return t;
+    if (t.claimant && info.boundRecipient && t.claimant !== info.boundRecipient) Object.assign(t, { claimant: null, status: "open" });
     t.escrowTxHash = info.fundTxHash;
     t.escrowV2Address = info.contractAddress;
     t.escrowV2Version = info.version;
@@ -371,14 +372,25 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
     expect(tasks.get("task-1")!.escrowTxHash).toBeNull();
   });
 
-  it("ACCEPT-SWAP: escrow bound to the OLD claimant fails closed after a swap", async () => {
+  it("ACCEPT-SWAP: books the old recipient’s deposit and ends the replacement claim", async () => {
     // Chain holds an escrow for CLAIMANT, but the task's claimant has changed.
     seedV2Task({ claimant: ATTACKER });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 1 };
     chain.eventTx = TX;
     const res = await escrowPOST(escrowReq({ action: "verify-funded", taskId: "task-1", txHash: TX }));
-    expect(res.status).toBe(409);
-    expect(tasks.get("task-1")!.escrowTxHash).toBeNull();
+    expect(res.status).toBe(200);
+    expect(tasks.get("task-1")).toMatchObject({ escrowTxHash: TX, claimant: null, status: "open" });
+  });
+
+  it("recovers a verified deposit when there is no claimant and exposes the refund", async () => {
+    seedV2Task({ claimant: null, status: "open" });
+    chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(1), status: 1 };
+    chain.eventTx = TX;
+    const funding = await escrowPOST(escrowReq({ action: "verify-funded", taskId: "task-1" }));
+    expect(await funding.json()).toMatchObject({ funded: true });
+    const refund = await escrowPOST(escrowReq({ action: "prepare-refund", taskId: "task-1" }));
+    expect(refund.status).toBe(200);
+    expect(tasks.get("task-1")!.claimant).toBeNull();
   });
 
   it("wrong funder (a stranger funded, keeping release control) fails closed", async () => {
@@ -535,10 +547,17 @@ describe("class 9 — release pays only the current claimant", () => {
     expect(res.status).toBe(409);
   });
 
-  it("prepare-release still builds the release for the bound claimant", async () => {
+  it("prepare-release waits for a verified proof even when the recipient matches", async () => {
     seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(2_000_000_000), status: 1 };
-    const res = await escrowPOST(escrowReq({ action: "prepare-release", taskId: "task-1", poster: POSTER }));
+    const res = await escrowPOST(escrowReq({ action: "prepare-release", taskId: "task-1", poster: POSTER, proofSubmissionId: null }));
+    expect(res.status).toBe(409);
+  });
+
+  it("prepare-release still builds the release for the bound claimant", async () => {
+    seedV2Task({ status: "completed", verificationResult: { verdict: "pass" }, proofSubmissionId: "accepted-proof", escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
+    chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(2_000_000_000), status: 1 };
+    const res = await escrowPOST(escrowReq({ action: "prepare-release", taskId: "task-1", poster: POSTER, proofSubmissionId: "accepted-proof" }));
     expect(res.status).toBe(200);
     expect((await res.json()).payload).toBeTruthy();
   });

@@ -121,7 +121,7 @@ export type Viewer = string | null;
 export const COORD_PLACES_SIGNED_OUT = 1;
 export const COORD_PLACES_SIGNED_IN = 2;
 
-export type ApiTask = Pick<Task, PublicTaskKey> & { isOwnTask: boolean; isClaimant: boolean };
+export type ApiTask = Pick<Task, PublicTaskKey> & { isOwnTask: boolean; isClaimant: boolean; proofSubmissionId?: string };
 
 /** Is this viewer the poster or the claimant? An agent viewer is "agent:<id>" and matches its own posts. */
 export function viewerRole(task: Pick<Task, "poster" | "claimant">, viewer: Viewer): { isOwnTask: boolean; isClaimant: boolean } {
@@ -143,6 +143,7 @@ export function toApiTask(task: Task, viewer: Viewer = null): ApiTask {
   const role = viewerRole(task, viewer);
   out.isOwnTask = role.isOwnTask;
   out.isClaimant = role.isClaimant;
+  if (role.isOwnTask && task.proofSubmissionId) out.proofSubmissionId = task.proofSubmissionId;
   if (role.isOwnTask || role.isClaimant) return out as ApiTask;
 
   if (isWallet(out.poster)) out.poster = publicId(out.poster);

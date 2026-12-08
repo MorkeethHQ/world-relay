@@ -13,7 +13,7 @@ import {
   buildReleaseFavourTx,
   currentFeeBps,
   favourIdFor,
-  favourRefundReverted,
+  favourRefundRetryReady,
   favourPotsAddress,
   feeLine,
   findPotsEventTx,
@@ -31,6 +31,7 @@ import {
 import { escrowV2DeadlineFor, escrowV2MaxConcurrent, usdToUnits } from "@/lib/escrow-v2";
 import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { USDC_ADDRESS } from "@/lib/contracts";
+import { decidedFrom } from "@/lib/claim-epoch";
 import { lockPaymentClaim, markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
 import { recordCompletion, getReputation } from "@/lib/reputation";
@@ -154,7 +155,7 @@ export async function handleV4(
   req: NextRequest,
   action: string,
   task: Task,
-  body: { poster?: string; txHash?: string; secret?: string; recipient?: string }
+  body: { poster?: string; txHash?: string; secret?: string; recipient?: string; proofSubmissionId?: string | null }
 ): Promise<NextResponse> {
   const id = idFor(task);
   const address = addressFor(task);
@@ -252,7 +253,8 @@ export async function handleV4(
       if (!isWallet(task.claimant)) return NextResponse.json({ error: "Nobody has done this favour yet" }, { status: 400 });
       // The poster names the helper whose work they looked at. If someone else
       // holds the favour now, nothing is prepared (FAVOUR14 round 1, finding 1).
-      if (!isWallet(body.recipient) || body.recipient.toLowerCase() !== task.claimant.toLowerCase()) {
+      if (!isWallet(body.recipient) || body.recipient.toLowerCase() !== task.claimant.toLowerCase() ||
+          body.proofSubmissionId !== (task.proofSubmissionId ?? null)) {
         return NextResponse.json({ error: stalePayment }, { status: 409 });
       }
       const rec = await getFavourRecord(id, address);
@@ -261,7 +263,7 @@ export async function handleV4(
       }
       // The payment names this claim's helper, and from now on no decline can
       // hand the favour to someone else (FAVOUR13 review, finding 2).
-      const locked = await lockPaymentClaim(task.id, { claimant: body.recipient, claimId: task.claimId ?? null });
+      const locked = await lockPaymentClaim(task.id, decidedFrom(task));
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       return NextResponse.json({
         rail: FAVOUR_POTS_VERSION,
@@ -281,7 +283,8 @@ export async function handleV4(
       if (!rec || rec.status !== FavourStatus.Funded) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
-      const locked = await lockPaymentClaim(task.id, { claimant: task.claimant, claimId: task.claimId ?? null });
+      if (body.proofSubmissionId !== (task.proofSubmissionId ?? null)) return NextResponse.json({ error: stalePayment }, { status: 409 });
+      const locked = await lockPaymentClaim(task.id, decidedFrom(task));
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       const hash = await serverReleaseFavour(id, locked.claimant, address);
       const updated = await bookRelease(locked, hash, id, rec.amount, rec.feeBps);
@@ -361,18 +364,23 @@ export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | 
   if (!id || task.escrowV2Version !== FAVOUR_POTS_VERSION || !isWallet(task.escrowV2Address)) return null;
   const address = task.escrowV2Address;
   const attempt = await readRefundAttempt(address, id);
-  if (attempt && attempt !== "pending" && await verifyPotsReceipt(attempt, EVENT_FAVOUR_REFUNDED, id, address)) {
-    return { txHash: attempt };
+  if (attempt.hash && await verifyPotsReceipt(attempt.hash, EVENT_FAVOUR_REFUNDED, id, address)) {
+    return { txHash: attempt.hash };
   }
   const rec = await getFavourRecord(id, address);
   if (rec?.status === FavourStatus.Refunded) {
     const txHash = await findPotsEventTx(EVENT_FAVOUR_REFUNDED, id, address);
     return txHash && await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
   }
-  if (!rec || rec.status !== FavourStatus.Funded || attempt === "pending") return null;
-  if (attempt && !await favourRefundReverted(attempt)) return null;
+  if (!rec || rec.status !== FavourStatus.Funded) return null;
+  if (!await favourRefundRetryReady(attempt)) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
-  const txHash = await serverRefundFavour(id, address,
-    (hash) => saveRefundHash(address, id, hash), () => reserveRefundAttempt(address, id, attempt ?? undefined));
+  let reservation: string | null = null;
+  const txHash = await serverRefundFavour(id, address, async (hash) => {
+    if (reservation) await saveRefundHash(address, id, reservation, hash);
+  }, async () => {
+    reservation = await reserveRefundAttempt(address, id, attempt);
+    return reservation !== null;
+  });
   return txHash && await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
 }

@@ -120,12 +120,21 @@ describe("finding 1: a declined proof can never become payable", () => {
 describe("finding 2: a FavourPots payment pays only the helper who holds the favour", () => {
   const prepare = (id: string, task: any, recipient: string | undefined = ANA) => handleV4(
     new NextRequest("http://localhost/api/escrow-v2", { method: "POST", headers: { cookie: cookie(POSTER) } }),
-    "prepare-release", task, { poster: POSTER, recipient } as any);
+    "prepare-release", task, { poster: POSTER, recipient, proofSubmissionId: task.proofSubmissionId ?? null });
   const potsRecord = () => ({ status: FavourStatus.Funded, amount: BigInt(5_000_000), feeBps: 250, deadline: BigInt(9_999_999_999), funder: POSTER, releaser: POSTER, token: "0x" });
 
-  it("after a payment is prepared for Ana, a decline keeps Ana and Ben cannot take over", async () => {
+  it("refuses to prepare payment for a flagged proof and leaves the claim unlocked", async () => {
+    const { id } = await flaggedWithFollowUp(potsFunded);
+    chain.favour = potsRecord();
+    const response = await prepare(id, await getTask(id));
+    expect(response.status).toBe(409);
+    expect((await row(id)).paymentClaim).toBeFalsy();
+  });
+
+  it("after a payment is prepared for accepted proof, a stale decline cannot move the claim", async () => {
     const { id, decided } = await flaggedWithFollowUp(potsFunded);
     chain.favour = potsRecord();
+    await completeTask(id, { verdict: "pass", reasoning: "Accepted", confidence: 0.9 }, decided);
     const res = await prepare(id, await getTask(id));
     expect(res.status).toBe(200);
     expect((await res.json()).recipient.toLowerCase()).toBe(ANA);
@@ -150,7 +159,7 @@ describe("finding 2: a FavourPots payment pays only the helper who holds the fav
 describe("round 1: the payment names the helper the poster saw, and the lock ends", () => {
   const prepare = (task: any, recipient?: string) => handleV4(
     new NextRequest("http://localhost/api/escrow-v2", { method: "POST", headers: { cookie: cookie(POSTER) } }),
-    "prepare-release", task, { poster: POSTER, recipient } as any);
+    "prepare-release", task, { poster: POSTER, recipient, proofSubmissionId: task.proofSubmissionId ?? null });
   const potsRecord = () => ({ status: FavourStatus.Funded, amount: BigInt(5_000_000), feeBps: 250, deadline: BigInt(9_999_999_999), funder: POSTER, releaser: POSTER, token: "0x" });
 
   it("finding 1: a screen that showed Ana gets no payload once Ben holds the favour", async () => {
@@ -164,9 +173,10 @@ describe("round 1: the payment names the helper the poster saw, and the lock end
     expect((await prepare(await getTask(id))).status).toBe(409);
   });
 
-  it("finding 2: a prepared payment keeps its helper however late it is signed", async () => {
+  it("a prepared payment for accepted proof keeps its helper however late it is signed", async () => {
     const { id, decided } = await flaggedWithFollowUp(potsFunded);
     chain.favour = potsRecord();
+    await completeTask(id, { verdict: "pass", reasoning: "Accepted", confidence: 0.9 }, decided);
     expect((await prepare(await getTask(id), ANA)).status).toBe(200);
     const r = await row(id);
     r.paymentClaim.at = Date.now() - 24 * 3600_000;
@@ -177,12 +187,25 @@ describe("round 1: the payment names the helper the poster saw, and the lock end
   });
 
   it("the pay screen's own view of the helper is accepted", async () => {
-    const { id } = await flaggedWithFollowUp(potsFunded);
+    const { id, decided } = await flaggedWithFollowUp(potsFunded);
     chain.favour = potsRecord();
+    await completeTask(id, { verdict: "pass", reasoning: "Accepted", confidence: 0.9 }, decided);
     const seen = toApiTask((await getTask(id))!, POSTER);
     const res = await prepare(await getTask(id), seen.claimant as string);
     expect(res.status).toBe(200);
     expect((await res.json()).recipient.toLowerCase()).toBe(ANA);
+  });
+
+  it("a stale proof token from the same wallet cannot prepare a payment", async () => {
+    const { id, decided } = await flaggedWithFollowUp(potsFunded);
+    chain.favour = potsRecord();
+    await completeTask(id, { verdict: "pass", reasoning: "Accepted", confidence: 0.9 }, decided);
+    const task = (await getTask(id))!;
+    const response = await handleV4(
+      new NextRequest("http://localhost/api/escrow-v2", { method: "POST", headers: { cookie: cookie(POSTER) } }),
+      "prepare-release", task, { poster: POSTER, recipient: ANA, proofSubmissionId: "earlier-proof" });
+    expect(response.status).toBe(409);
+    expect((await row(id)).paymentClaim).toBeFalsy();
   });
 
   it("finding 8: a proof that names an ended claim is refused, even from the same person", async () => {
@@ -235,12 +258,12 @@ describe("finding 3: a reopened bound escrow refuses a helper it cannot pay", ()
   });
 });
 
-describe("round 1 finding 9: a helper holding a legacy claim keeps their thread", () => {
+describe("round 1 finding 9: a helper holding a legacy claim reads only attributable chat", () => {
   const thread = async (id: string, who: string) => {
     const res = await readThread(new NextRequest(`http://localhost/api/tasks/${id}/messages`, { headers: { cookie: cookie(who) } }), { params: Promise.resolve({ id }) });
     return ((await res.json()).messages as Array<{ text: string }>).map((m) => m.text);
   };
-  it("Ana, holding a claim made before release, reads her chat and her new reply", async () => {
+  it("a legacy claimant sees new replies but no untagged history", async () => {
     const id = await newTask();
     const r = await row(id);
     delete r.claimId; delete r.claimedAt; delete r.firstClaimedAt;
@@ -249,7 +272,7 @@ describe("round 1 finding 9: a helper holding a legacy claim keeps their thread"
     const res = await postCommand(new NextRequest(`http://localhost/api/tasks/${id}/command`, { method: "POST", headers: { "content-type": "application/json", cookie: cookie(ANA) }, body: JSON.stringify({ sender: ANA, message: "TEST DATA ana reply" }) }), { params: Promise.resolve({ id }) });
     expect(res.status).toBe(200);
     const seen = await thread(id, ANA);
-    expect(seen).toContain("TEST DATA follow-up question");
+    expect(seen).not.toContain("TEST DATA follow-up question");
     expect(seen).toContain("TEST DATA ana reply");
   });
 });

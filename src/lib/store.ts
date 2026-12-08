@@ -5,7 +5,7 @@ import { completedClaimantsKey } from "./completions";
 import { getAgent } from "./agents";
 import { recordFundingReward } from "./proof-of-favour";
 import { CUSTODY_RETIRED } from "./custody";
-import { boundEscrowOpen, type DecidedProof } from "./claim-epoch";
+import { hasAcceptedProof, boundEscrowOpen, type DecidedProof } from "./claim-epoch";
 export type { Task, TaskStatus, TaskCategory };
 
 const TASK_PREFIX = "task:";
@@ -567,6 +567,7 @@ export async function completeTask(
         endClaim(task);
       } else {
         task.status = "completed";
+        if (task.rewardType === "usdc-v2" && task.escrowTxHash && !task.settlementTx && !task.escrowV2RefundTx) task.pendingRelease = true;
       }
     } else if (result.verdict === "fail" && claimLocked(task)) {
       keepBoundClaimant(task);
@@ -661,8 +662,7 @@ export async function markSettled(id: string, forwardTx: string): Promise<Task |
 
 export async function markEscrowV2Funded(
   id: string,
-  // On a bound rail (v2/v3): the wallet the contract pays. The record is written
-  // only while that wallet still holds the favour.
+  // On a bound rail, the wallet the contract pays.
   info: { contractAddress: string; version: number; fundTxHash: string; boundRecipient?: string }
 ): Promise<Task | null> {
   let already: Task | null = null;
@@ -673,7 +673,13 @@ export async function markEscrowV2Funded(
     // The escrow is on chain either way, so it is booked (the refund path needs
     // it). If the wallet it pays no longer holds the favour, that claim ends:
     // only the paid wallet may take it again (claimTask).
-    if (info.boundRecipient !== undefined && !sameHolder(row.claimant, info.boundRecipient)) endClaim(row);
+    if (row.claimant && info.boundRecipient !== undefined && !sameHolder(row.claimant, info.boundRecipient)) {
+      const wasClaimed = row.status === "claimed";
+      const status = row.status;
+      endClaim(row);
+      if (!wasClaimed) row.status = status;
+      row.pendingRelease = false;
+    }
     row.escrowTxHash = info.fundTxHash;
     row.escrowV2Address = info.contractAddress;
     row.escrowV2Version = info.version;
@@ -686,10 +692,11 @@ export async function markEscrowV2Funded(
 // Written only if that helper and claim are still the ones on the row; from
 // then on no decline moves the favour to anyone else (FAVOUR13 review,
 // finding 2). Returns the row the payment must name, or null.
-export async function lockPaymentClaim(id: string, expected: { claimant: string; claimId: string | null }): Promise<Task | null> {
+export async function lockPaymentClaim(id: string, expected: DecidedProof): Promise<Task | null> {
   return mutateTask(id, (task) => {
     if (task.settlementTx || task.escrowV2RefundTx) return false;
-    if (!sameHolder(task.claimant, expected.claimant) || (task.claimId ?? null) !== (expected.claimId ?? null)) return false;
+    if (task.rewardType !== "usdc-v2" || task.escrowV2Version !== 4 || !task.escrowTxHash || !task.escrowV2Address) return false;
+    if (!hasAcceptedProof(task) || !sameProof(task, expected)) return false;
     task.paymentClaim = { claimId: task.claimId ?? null, recipient: task.claimant!, at: Date.now() };
     return true;
   });
@@ -810,6 +817,7 @@ function settleLatePass(task: Task): string | null {
   const max = Math.max(1, task.maxCompletions ?? 1);
   if (isSinglePayout(task)) {
     task.status = "completed";
+    if (task.rewardType === "usdc-v2" && task.escrowTxHash && !task.settlementTx && !task.escrowV2RefundTx) task.pendingRelease = true;
     return null;
   }
   task.completionCount = (task.completionCount || 0) + 1;
@@ -868,7 +876,7 @@ function sameProof(task: Task, decided: DecidedProof): boolean {
 
 export async function posterConfirm(id: string, approved: boolean, decided: DecidedProof): Promise<Task | null> {
   return withSlotRollback(id, (take) => mutateTask(id, async (task) => {
-    if (task.companyCampaignId || task.verificationResult?.verdict !== "flag") return false;
+    if ((task.companyCampaignId && task.rewardType !== "usdc-v2") || task.verificationResult?.verdict !== "flag") return false;
 
     // A flag can be decided once (2026-10-05). A single-reply favour keeps its
     // "flag" verdict after an approval, so a second approval used to pass the check
@@ -877,6 +885,7 @@ export async function posterConfirm(id: string, approved: boolean, decided: Deci
     if (!sameProof(task, decided)) return false;
 
     if (approved) {
+      if (task.rewardType === "usdc-v2") task.verificationResult = { ...task.verificationResult, verdict: "pass" };
       await take(settleLatePass(task));
     } else if (claimLocked(task)) {
       keepBoundClaimant(task);

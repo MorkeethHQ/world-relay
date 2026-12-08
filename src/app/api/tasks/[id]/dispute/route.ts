@@ -13,6 +13,7 @@ import { recordCompletion, recordFailure } from "@/lib/reputation";
 import { fireWebhook } from "@/lib/webhooks";
 import { releaseEscrow } from "@/lib/escrow";
 import { broadcastEvent } from "@/lib/sse";
+import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
 import { recordLatePassHistory } from "@/lib/completions";
 
 export async function POST(
@@ -26,7 +27,7 @@ export async function POST(
   if (!task) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 });
   }
-  if (task.companyCampaignId) {
+  if (task.companyCampaignId && task.rewardType !== "usdc-v2") {
     return NextResponse.json({ error: "Company proofs use the campaign review rule. Follow the review in History, or submit revised proof for a new AI check." }, { status: 409 });
   }
   if (task.verificationResult?.verdict !== "flag") {
@@ -90,7 +91,7 @@ export async function POST(
     // payout is booked once, when its release is confirmed; booking it here too
     // counted it twice (FAVOUR13 round 2, finding 3).
     const disputeIsFunded = isRealMoney(task) && hasOnChainEscrow(task);
-    recordCompletion(task.claimant, task.bountyUsdc, verdict.confidence, undefined, disputeIsFunded).catch(console.error);
+    if (task.rewardType !== "usdc-v2") recordCompletion(task.claimant, task.bountyUsdc, verdict.confidence, undefined, disputeIsFunded).catch(console.error);
     // The person's History row, from the snapshot taken before the verdict was applied.
     if (updated) await recordLatePassHistory(task).catch(console.error);
 
@@ -125,7 +126,7 @@ export async function POST(
     fireWebhook(finalTask).catch(console.error);
   }
 
-  broadcastEvent("task:verified", {
+  if (!isHiddenTask(task) && (!finalTask || !isHiddenTask(finalTask))) broadcastEvent("task:verified", {
     taskId: id,
     description: task.description.slice(0, 60),
     location: task.location,
@@ -140,6 +141,6 @@ export async function POST(
   return NextResponse.json({
     taskId: id,
     dispute: verdict,
-    task: finalTask,
+    task: finalTask ? toApiTask(finalTask, actor) : null,
   });
 }

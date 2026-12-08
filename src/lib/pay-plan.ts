@@ -83,7 +83,7 @@ export function isPaySlot(t: Pick<Task, "rewardType" | "companyCampaignId">, cam
   return t.rewardType === "usdc-v2" && t.companyCampaignId === campaignId;
 }
 
-export type PublicSlot = { taskId: string; state: SlotState; reviewer: string | null; deadline: string; reclaimAfter: string; reclaimable: boolean };
+export type PublicSlot = { taskId: string; state: SlotState; reviewer: string | null; deadline: string; reclaimAfter: string; reclaimable: boolean; proofSubmissionId?: string };
 
 /** What a screen may say about a project's slots. Wallets go to the builder and
  *  to the reviewer who holds the slot; everyone else sees the state only. */
@@ -99,6 +99,7 @@ export function publicSlots(slots: Task[], viewer: string | null, owner: string,
       taskId: t.id,
       state,
       reviewer: isOwner || (!!me && t.claimant?.toLowerCase() === me) ? t.claimant ?? null : null,
+      ...(isOwner && t.proofSubmissionId ? { proofSubmissionId: t.proofSubmissionId } : {}),
       deadline: t.deadline,
       reclaimAfter: new Date(reclaimAfterMs).toISOString(),
       reclaimable: state === "funded" && nowMs > reclaimAfterMs,

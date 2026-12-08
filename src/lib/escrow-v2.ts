@@ -1,4 +1,4 @@
-import { isRefundReverted, readRefundAttempt, reserveRefundAttempt, saveRefundHash } from "./escrow-refund-attempt";
+import { refundRetryReady, readRefundAttempt, reserveRefundAttempt, saveRefundHash } from "./escrow-refund-attempt";
 /**
  * FavourEscrowV2 — the new money rail (World Chain mainnet, chain id 480).
  *
@@ -295,7 +295,7 @@ export async function getEscrowV2Record(
 export async function verifyEscrowV2Funded(
   appTaskId: string,
   expected: {
-    recipient: `0x${string}`;
+    recipient?: `0x${string}`;
     amount: bigint;
     funder: `0x${string}`;
   },
@@ -305,7 +305,7 @@ export async function verifyEscrowV2Funded(
   if (!rec) return null;
   const ok =
     rec.status === EscrowV2Status.Funded &&
-    rec.recipient.toLowerCase() === expected.recipient.toLowerCase() &&
+    (!expected.recipient || rec.recipient.toLowerCase() === expected.recipient.toLowerCase()) &&
     rec.funder.toLowerCase() === expected.funder.toLowerCase() &&
     rec.amount === expected.amount;
   return ok ? rec : null;
@@ -511,16 +511,16 @@ export async function refundExpiredEscrowV2(
   const address = contractAddress ?? escrowV2Address();
   const id = escrowV2TaskId(appTaskId);
   const attempt = await readRefundAttempt(address, id);
-  if (attempt && attempt !== "pending" && await verifyEscrowV2Receipt(attempt, ESCROW_V2_EVENT_REFUNDED, appTaskId, address)) {
-    return { txHash: attempt };
+  if (attempt.hash && await verifyEscrowV2Receipt(attempt.hash, ESCROW_V2_EVENT_REFUNDED, appTaskId, address)) {
+    return { txHash: attempt.hash };
   }
   const rec = await getEscrowV2Record(appTaskId, address);
   if (rec?.status === EscrowV2Status.Refunded) {
     const txHash = await findEscrowV2EventTx(appTaskId, ESCROW_V2_EVENT_REFUNDED, address);
     return txHash && await verifyEscrowV2Receipt(txHash, ESCROW_V2_EVENT_REFUNDED, appTaskId, address) ? { txHash } : null;
   }
-  if (!rec || rec.status !== EscrowV2Status.Funded || attempt === "pending") return null;
-  if (attempt && !await isRefundReverted(attempt, (hash) => publicClient().getTransactionReceipt({ hash }))) return null;
+  if (!rec || rec.status !== EscrowV2Status.Funded) return null;
+  if (!await refundRetryReady(attempt, (hash) => publicClient().getTransactionReceipt({ hash }))) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
 
   const key = process.env.XMTP_WALLET_KEY;
@@ -535,9 +535,11 @@ export async function refundExpiredEscrowV2(
   });
   const refund = { address, abi: ESCROW_V2_ABI, functionName: "refund", args: [id] } as const;
   const ready = await publicClient().simulateContract({ ...refund, account }).then(() => true, () => false);
-  if (!ready || !await reserveRefundAttempt(address, id, attempt ?? undefined)) return null;
+  if (!ready) return null;
+  const reservation = await reserveRefundAttempt(address, id, attempt);
+  if (!reservation) return null;
   const txHash = await client.writeContract(refund);
-  await saveRefundHash(address, id, txHash);
+  await saveRefundHash(address, id, reservation, txHash);
   const receipt = await publicClient().waitForTransactionReceipt({ hash: txHash }).catch(() => null);
   if (receipt?.status !== "success" || receipt.transactionHash.toLowerCase() !== txHash.toLowerCase()) return null;
   const confirmed = receipt.logs.some((log) =>

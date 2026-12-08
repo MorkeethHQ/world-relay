@@ -11,8 +11,12 @@ export function decidedFrom(task: Pick<Task, "claimant" | "claimId" | "proofSubm
   return { claimant: task.claimant, claimId: task.claimId ?? null, proofSubmissionId: task.proofSubmissionId ?? null };
 }
 
+export function hasAcceptedProof(task: Pick<Task, "status" | "claimant" | "verificationResult">): boolean {
+  return !!task.claimant && task.status === "completed" && task.verificationResult?.verdict === "pass";
+}
+
 // What a message writer passes (lib/messages): the claim the message is about,
-// SHARED, or null for a legacy claim with no id. Always taken from the row the
+// SHARED, or a wallet-scoped tag for new messages on a legacy claim. Always taken from the row the
 // writer read when it decided to write, never looked up at write time: a late
 // write must land in the claim it was about, not in whoever holds the favour by then.
 export type ClaimTag = string | null;
@@ -22,7 +26,7 @@ export const SHARED = "shared";
 // nobody holds the favour (the creation briefing, a poster note while open).
 export function claimTag(task: Pick<Task, "claimant" | "claimId">): ClaimTag {
   if (!task.claimant) return SHARED;
-  return task.claimId ?? null;
+  return task.claimId ?? `legacy:${task.claimant.toLowerCase()}`;
 }
 
 // A funded v2/v3 escrow, neither released nor refunded. It pays the wallet

@@ -1,3 +1,4 @@
+import { hasAcceptedProof } from "@/lib/claim-epoch";
 import { NextRequest, NextResponse } from "next/server";
 import {
   ESCROW_V2_VERSION,
@@ -183,6 +184,7 @@ export async function POST(req: NextRequest) {
     txHash?: string;
     secret?: string;
     recipient?: string;
+    proofSubmissionId?: string | null;
   };
   try {
     body = await req.json();
@@ -275,20 +277,18 @@ export async function POST(req: NextRequest) {
     // -----------------------------------------------------------------------
     case "verify-funded": {
       if (!task) return NextResponse.json({ error: "Task not found" }, { status: 404 });
-      if (task.rewardType !== "usdc-v2" || !task.claimant) {
+      if (task.rewardType !== "usdc-v2") {
         return NextResponse.json({ error: "Not a fundable escrow-v2 task" }, { status: 400 });
       }
       if (task.escrowTxHash && task.escrowV2Address) {
         return NextResponse.json({ funded: true, already: true });
       }
       const address = pinnedAddress(task);
-      // (a) The escrow record: Funded, bound to THIS claimant as recipient,
-      //     THIS poster as funder, for exactly the advertised amount. An
-      //     accept-swap after fund makes recipient mismatch => fail closed.
+      // Booking a deposit preserves the funder's refund path even if the
+      // bound recipient no longer holds the favour.
       const record = await verifyEscrowV2Funded(
         taskId,
         {
-          recipient: task.claimant as `0x${string}`,
           amount: usdToUnits(task.bountyUsdc),
           funder: task.poster as `0x${string}`,
         },
@@ -314,11 +314,11 @@ export async function POST(req: NextRequest) {
         contractAddress: address,
         version: ESCROW_V2_VERSION,
         fundTxHash: confirmedTx,
-        boundRecipient: task.claimant,
+        boundRecipient: record.recipient,
       });
       trackEvent("escrow_v2_funded", { taskId, bounty: task.bountyUsdc }).catch(() => {});
-      addNotification({
-        userId: task.claimant,
+      if (updated?.claimant?.toLowerCase() === record.recipient.toLowerCase() && task.claimant?.toLowerCase() === record.recipient.toLowerCase()) addNotification({
+        userId: record.recipient,
         type: "task_claimed",
         title: "Escrow funded!",
         body: `$${task.bountyUsdc} USDC is locked on-chain for "${task.description.slice(0, 40)}...". It releases when the poster confirms.`,
@@ -349,6 +349,12 @@ export async function POST(req: NextRequest) {
       // paid for another helper's work (FAVOUR11 cold review, finding 1).
       if (!task.claimant || record.recipient.toLowerCase() !== task.claimant.toLowerCase()) {
         return NextResponse.json({ error: "The escrow pays a different helper than the one on this favour. Payment needs review." }, { status: 409 });
+      }
+      const current = await getTask(taskId);
+      if (!current || !hasAcceptedProof(current) || current.claimant?.toLowerCase() !== record.recipient.toLowerCase() ||
+          current.escrowV2Address !== task.escrowV2Address || current.escrowV2RefundTx || current.settlementTx ||
+          body.proofSubmissionId !== (current.proofSubmissionId ?? null)) {
+        return NextResponse.json({ error: "Reload and review the accepted proof before releasing payment." }, { status: 409 });
       }
       return NextResponse.json({
         payload: buildReleaseTransaction(taskId, pinnedAddress(task)),

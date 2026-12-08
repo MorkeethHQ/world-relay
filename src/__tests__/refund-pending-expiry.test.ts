@@ -9,23 +9,18 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const clock = vi.hoisted(() => ({ now: 0 }));
 const kv = vi.hoisted(() => new Map<string, { v: string; until: number | null }>());
-const evals = vi.hoisted(() => [] as Array<{ script: string; keys: string[]; args: string[] }>);
 vi.mock("@/lib/redis", () => {
-  const live = (k: string) => { const e = kv.get(k); if (e && e.until !== null && clock.now >= e.until) { kv.delete(k); return undefined; } return e; };
+  const live = (k: string) => {
+    const entry = kv.get(k);
+    if (entry && entry.until !== null && clock.now >= entry.until) { kv.delete(k); return undefined; }
+    return entry;
+  };
   return {
     getRedis: () => ({
-      get: async (k: string) => live(k)?.v ?? null,
-      set: async (k: string, v: string, o?: { nx?: boolean; px?: number }) => {
-        if (o?.nx && live(k)) return null;
-        kv.set(k, { v, until: o?.px ? clock.now + o.px : null });
-        return "OK";
-      },
-      eval: async (script: string, keys: string[], args: string[]) => {
-        evals.push({ script, keys, args });
-        if (live(keys[0])?.v !== args[0] || live(keys[1])) return 0;
-        const px = /"PX"/.test(script) ? Number(args[1]) : null;
-        kv.set(keys[0], { v: "pending", until: px ? clock.now + px : null });
-        kv.set(keys[1], { v: args[0], until: null });
+      get: async (key: string) => live(key)?.v ?? null,
+      eval: async (_script: string, [key]: string[], [expected, next, ttl]: [string, string, number?]) => {
+        if ((live(key)?.v ?? "") !== expected) return 0;
+        kv.set(key, { v: next, until: ttl ? clock.now + ttl : null });
         return 1;
       },
     }),
@@ -39,30 +34,34 @@ const ID = ("0x" + "01".repeat(32)) as `0x${string}`;
 const OLD = ("0x" + "ee".repeat(32)) as `0x${string}`;
 const HOUR = 3600_000;
 
-beforeEach(() => { clock.now = 1_000_000; kv.clear(); evals.length = 0; });
+beforeEach(() => { clock.now = 1_000_000; kv.clear(); });
 
-describe("a refund that never saved its hash is retried later, not skipped for good", () => {
-  it("first attempt: the pending marker blocks a second sender now, and expires within the hour", async () => {
-    expect(await reserveRefundAttempt(ADDR, ID)).toBe(true);
-    expect(await reserveRefundAttempt(ADDR, ID)).toBe(false);
-    expect(await readRefundAttempt(ADDR, ID)).toBe("pending");
+const read = () => readRefundAttempt(ADDR, ID);
+const reserve = async () => reserveRefundAttempt(ADDR, ID, await read());
+
+describe("refund reservation", () => {
+  it("blocks a second sender and releases a reservation that never saved a hash", async () => {
+    const first = await reserve();
+    expect(first).toBeTruthy();
+    expect(await reserve()).toBeNull();
+    expect(await read()).toMatchObject({ pending: true });
     clock.now += HOUR;
-    expect(await readRefundAttempt(ADDR, ID)).toBeNull();
-    expect(await reserveRefundAttempt(ADDR, ID)).toBe(true);
+    expect(await read()).toMatchObject({ pending: false, raw: null });
+    expect(await reserve()).toBeTruthy();
   });
 
-  it("retry after a reverted refund: the new pending marker also expires", async () => {
-    await saveRefundHash(ADDR, ID, OLD);
-    expect(await reserveRefundAttempt(ADDR, ID, OLD)).toBe(true);
-    expect(await readRefundAttempt(ADDR, ID)).toBe("pending");
+  it("a sender from an expired reservation cannot overwrite the next attempt", async () => {
+    const first = (await reserve())!;
     clock.now += HOUR;
-    expect(await readRefundAttempt(ADDR, ID)).toBeNull();
+    const second = (await reserve())!;
+    await saveRefundHash(ADDR, ID, first, OLD);
+    expect(await read()).toMatchObject({ pending: true, raw: second });
   });
 
-  it("a saved hash does not expire", async () => {
-    expect(await reserveRefundAttempt(ADDR, ID)).toBe(true);
-    await saveRefundHash(ADDR, ID, OLD);
+  it("keeps a submitted hash after the reservation expires", async () => {
+    const reservation = (await reserve())!;
+    await saveRefundHash(ADDR, ID, reservation, OLD);
     clock.now += 30 * 24 * HOUR;
-    expect(await readRefundAttempt(ADDR, ID)).toBe(OLD);
+    expect(await read()).toMatchObject({ hash: OLD, pending: false });
   });
 });

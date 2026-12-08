@@ -14,7 +14,7 @@ import { releaseEscrow } from "@/lib/escrow";
 import { broadcastEvent } from "@/lib/sse";
 import { recordLatePassHistory } from "@/lib/completions";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
-import { toApiTask } from "@/lib/task-serializer";
+import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
 
 export async function POST(
   req: NextRequest,
@@ -32,7 +32,7 @@ export async function POST(
   const refusal = ownerRefusal(req, task.claimant, Date.now());
   if (refusal) return NextResponse.json(refusal, { status: 403 });
 
-  if (task.companyCampaignId) {
+  if (task.companyCampaignId && task.rewardType !== "usdc-v2") {
     return NextResponse.json({ error: "Company proofs use the campaign review rule. Follow the review in History, or submit revised proof for a new AI check." }, { status: 409 });
   }
   if (!task.aiFollowUp || task.aiFollowUp.status !== "pending") {
@@ -105,7 +105,7 @@ export async function POST(
     // payout is booked once, when its release is confirmed; booking it here too
     // counted it twice (FAVOUR13 round 2, finding 3).
     const followUpIsFunded = isRealMoney(task) && hasOnChainEscrow(task);
-    recordCompletion(task.claimant, task.bountyUsdc, result.confidence, undefined, followUpIsFunded).catch(console.error);
+    if (task.rewardType !== "usdc-v2") recordCompletion(task.claimant, task.bountyUsdc, result.confidence, undefined, followUpIsFunded).catch(console.error);
     // The person's History row. `task` is the snapshot from before the pass, so it
     // still holds their proof; the store may have reopened and wiped the favour.
     if (updated) await recordLatePassHistory(task).catch(console.error);
@@ -141,7 +141,7 @@ export async function POST(
     fireWebhook(finalTask).catch(console.error);
   }
 
-  broadcastEvent("task:verified", {
+  if (!isHiddenTask(task) && (!finalTask || !isHiddenTask(finalTask))) broadcastEvent("task:verified", {
     taskId: id,
     description: task.description.slice(0, 60),
     location: task.location,

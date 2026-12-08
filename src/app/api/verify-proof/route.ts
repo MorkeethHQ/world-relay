@@ -197,9 +197,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 });
   }
 
+  const companyPointsReview = task.companyCampaignId && task.rewardType !== "usdc-v2";
+
   // A lost completion reply must be recoverable before capacity, claimant and
   // duplicate refusals. This receipt was committed with the award, never guessed.
-  if (task.companyCampaignId && submitter) {
+  if (companyPointsReview && submitter) {
     try {
       const receipt = await getCompanyCompletion(taskId, submitter);
       if (receipt) return NextResponse.json({ ...receipt, recovered: true, personTip: personTip(receipt.verification, task.category), settlementNeedsReview: false });
@@ -546,7 +548,7 @@ export async function POST(req: NextRequest) {
   // No reward or settlement is attempted until this transaction is confirmed.
   let companyCompletionCommitted = false;
   const cc = task.companyCampaignId ? await getPublishedCampaign(task.companyCampaignId).catch(() => null) : null;
-  if (task.companyCampaignId && task.claimant && (result.verdict === "pass" || result.verdict === "fail")) {
+  if (companyPointsReview && task.companyCampaignId && task.claimant && (result.verdict === "pass" || result.verdict === "fail")) {
     try {
       if (!cc) throw new Error("Company campaign could not be loaded");
       const registrationKey = createHash("sha256").update(JSON.stringify([taskId, task.claimant.toLowerCase(), proofNote || "", proofImages, result.verdict])).digest("hex");
@@ -635,7 +637,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  if (result.verdict === "flag" && task.companyCampaignId) {
+  if (result.verdict === "flag" && companyPointsReview) {
     const flagged = await getTask(taskId);
     if (flagged) await ensureCompanyAppeal(flagged);
   }

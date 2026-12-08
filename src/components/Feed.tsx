@@ -3942,7 +3942,7 @@ function TaskDetail({
       const prep = await fetch("/api/escrow-v2", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: prepare, taskId: currentTask.id, poster: userId, ...(kind === "pay" ? { recipient: currentTask.claimant } : {}) }),
+        body: JSON.stringify({ action: prepare, taskId: currentTask.id, poster: userId, ...(kind === "pay" ? { recipient: currentTask.claimant, proofSubmissionId: currentTask.proofSubmissionId ?? null } : {}) }),
       });
       const body = await prep.json().catch(() => ({}));
       if (!prep.ok || !body.payload) {
@@ -4391,7 +4391,7 @@ function TaskDetail({
         )}
 
         {/* AI Follow-up: claimant can respond and request re-evaluation */}
-        {hasFollowUp && isClaimant && !currentTask.companyCampaignId && (
+        {hasFollowUp && isClaimant && (!currentTask.companyCampaignId || currentTask.rewardType === "usdc-v2") && (
           <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4">
             <div className="flex items-center gap-2 mb-2">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a855f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -4438,8 +4438,8 @@ function TaskDetail({
           </div>
         )}
 
-        {isFlagged && currentTask.companyCampaignId && <a href="/history" className="block min-h-11 text-sm underline">Company proofs follow the campaign review rule. See History.</a>}
-        {isFlagged && isPoster && !currentTask.companyCampaignId && (
+        {isFlagged && currentTask.companyCampaignId && currentTask.rewardType !== "usdc-v2" && <a href="/history" className="block min-h-11 text-sm underline">Company proofs follow the campaign review rule. See History.</a>}
+        {isFlagged && isPoster && (!currentTask.companyCampaignId || currentTask.rewardType === "usdc-v2") && (
           <div className="flex flex-col gap-2">
             <p className="text-xs text-yellow-600 text-center">This proof was flagged. Your call — or request mediation.</p>
             <div className="flex gap-2">

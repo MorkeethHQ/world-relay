@@ -13,7 +13,7 @@ import { createMemoryRedis } from "./helpers/memory-redis";
 
 const mem = vi.hoisted(() => ({ current: null as ReturnType<typeof import("./helpers/memory-redis").createMemoryRedis> | null }));
 const ai = vi.hoisted(() => ({ followUpCalls: 0 }));
-const effects = vi.hoisted(() => ({ reputation: 0, escrow: 0 }));
+const effects = vi.hoisted(() => ({ reputation: 0, escrow: 0, broadcasts: [] as string[] }));
 
 vi.mock("@/lib/redis", () => ({ getRedis: () => mem.current!.client }));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ ok: true }), getClientIp: () => "127.0.0.1" }));
@@ -32,7 +32,7 @@ vi.mock("@/lib/notifications", () => ({ notifyTaskClaimed: async () => {}, notif
 vi.mock("@/lib/notifications-store", () => ({ addNotification: async () => {} }));
 vi.mock("@/lib/attestation", () => ({ postAttestation: async () => null }));
 vi.mock("@/lib/webhooks", () => ({ fireWebhook: async () => {} }));
-vi.mock("@/lib/sse", () => ({ broadcastEvent: () => {} }));
+vi.mock("@/lib/sse", () => ({ broadcastEvent: (name: string) => effects.broadcasts.push(name) }));
 vi.mock("@/lib/track", () => ({ trackEvent: async () => {}, trackVisitor: async () => {} }));
 vi.mock("@/lib/seed-caps", () => ({ checkSeedCap: async () => ({ allowed: true }), recordSeededEarn: async () => {} }));
 vi.mock("@/lib/contribution-responses", () => ({ campaignIntakePaused: async () => false }));
@@ -76,6 +76,7 @@ beforeEach(() => {
   ai.followUpCalls = 0;
   effects.reputation = 0;
   effects.escrow = 0;
+  effects.broadcasts = [];
 });
 afterEach(() => {
   if (ENV_ENFORCE === undefined) delete process.env.SESSION_ENFORCE;
@@ -130,6 +131,16 @@ describe("POST /api/tasks/[id]/followup", () => {
     return t.id;
   }
 
+  it("applies a private Welcome follow-up without publishing a feed event", async () => {
+    const id = await pendingFollowUp();
+    const stored = (await getTask(id))!;
+    stored.welcomeFor = CLAIMANT;
+    await mem.current!.client.set(`task:${id}`, JSON.stringify(stored));
+    expect((await followup(id, CLAIMANT)).status).toBe(200);
+    expect((await getTask(id))?.verificationResult?.verdict).toBe("pass");
+    expect(effects.broadcasts).not.toContain("task:verified");
+  });
+
   it("refuses an anonymous caller with the global switch off before any credit or release", async () => {
     delete process.env.SESSION_ENFORCE;
     const id = await pendingFollowUp(true);
@@ -164,6 +175,17 @@ describe("POST /api/tasks/[id]/followup", () => {
 
   // FAVOUR14 round 1, finding 14. The route looked for marker words the posted
   // question never contains, so bot lines alone passed as the helper's reply.
+  it("a paid project follow-up marks payment pending without awarding points or releasing escrow", async () => {
+    const id = await pendingFollowUp();
+    const stored = (await getTask(id))!;
+    Object.assign(stored, { rewardType: "usdc-v2", companyCampaignId: "test-project", escrowV2Version: 4, escrowTxHash: "fixture" });
+    await mem.current!.client.set(`task:${id}`, JSON.stringify(stored));
+    expect((await followup(id, CLAIMANT)).status).toBe(200);
+    expect(await getTask(id)).toMatchObject({ status: "completed", pendingRelease: true });
+    expect(effects.reputation).toBe(0);
+    expect(effects.escrow).toBe(0);
+  });
+
   it("bot lines after the question are not a reply: nothing is evaluated or paid", async () => {
     const id = await pendingFollowUp(true);
     const stored = (await getTask(id))!;
