@@ -29,7 +29,8 @@ import { recordCampaignCompletion } from "@/lib/campaign-unlock";
 import { getCampaign } from "@/lib/campaigns";
 import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { recordReferralActivation } from "@/lib/referral";
-import { ownerRefusal } from "@/lib/session";
+import { ownerRefusal, getAuthedAddress } from "@/lib/session";
+import { toApiTask } from "@/lib/task-serializer";
 import { buildContribution, checkCompletedTask, claimCompletionSlot, recordTaskCompletion } from "@/lib/completions";
 import { getPublishedCampaign, kindOfTask, recordCampaignResult, shortAddress } from "@/lib/campaign-drafts";
 import { isWelcomeSourceRow } from "@/lib/welcome-shape";
@@ -209,6 +210,12 @@ export async function POST(req: NextRequest) {
   // If already claimed by someone else, only that person can submit
   if (!demoMode && task.status === "claimed" && task.claimant && submitter !== task.claimant) {
     return NextResponse.json({ error: "Someone else is already working on this" }, { status: 403 });
+  }
+  // A RESTRICTED FAVOUR (claimCode set) takes a direct proof only with its code,
+  // the same lock /claim checks. Without it, an open restricted favour could be
+  // done by anyone who skipped /claim (FAVOUR11 cold review, finding 7).
+  if (!demoMode && task.status === "open" && task.claimCode && body.claimCode !== task.claimCode) {
+    return NextResponse.json({ error: "Invalid claim code", requiresCode: true }, { status: 403 });
   }
   // Can't submit proof for your own task
   if (submitter && task.poster === submitter) {
@@ -900,7 +907,10 @@ export async function POST(req: NextRequest) {
     streakBonus: streakBonusAwarded,
     distanceKm: distanceKm !== null ? Math.round(distanceKm * 100) / 100 : null,
     nextRecurringTaskId,
-    task: finalTask,
+    // The allow list, seen by the session's wallet. Never the stored row: it
+    // holds callbackUrl, claimCode, the poster's wallet and the exact spot, and a
+    // failed proof has already dropped the submitter from the party (finding 7).
+    task: finalTask ? toApiTask(finalTask, getAuthedAddress(req, Date.now())) : null,
   });
   } finally {
     if (redis && verifyLock) {
