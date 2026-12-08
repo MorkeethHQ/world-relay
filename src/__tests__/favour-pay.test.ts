@@ -76,6 +76,13 @@ vi.mock("@/lib/store", () => ({
     t.escrowTxHash = info.fundTxHash; t.escrowV2Address = info.contractAddress; t.escrowV2Version = info.version;
     return t;
   },
+  lockPaymentClaim: async (id: string, expected: { proofSubmissionId: string | null }) => {
+    const row = tasks.get(id);
+    if (!row || !expected.proofSubmissionId || expected.proofSubmissionId !== row.proofSubmissionId) return null;
+    row.paymentClaim = { claimId: row.claimId ?? null, recipient: row.claimant, proofSubmissionId: expected.proofSubmissionId };
+    return row;
+  },
+  recordUnmatchedEscrowPayout: async () => {},
   markEscrowV2Settled: async (expected: StoredTask, tx: string, paidUsdc: number) => {
     const t = tasks.get(expected.id);
     if (!t || t.rewardType !== "usdc-v2" || !t.escrowV2Address) return null;
@@ -348,8 +355,9 @@ describe("the money path on the existing escrow-v2 route", () => {
   it("DOUBLE RELEASE refused: a released slot cannot be prepared again, and a second verify books nothing new", async () => {
     await twoSlots();
     await fundOnChain("t1", R1, 2);
+    Object.assign(tasks.get("t1")!, { status: "completed", verificationResult: { verdict: "pass" }, proofSubmissionId: "accepted-review" });
+    expect((await escrow({ action: "prepare-release", taskId: "t1", poster: BUILDER.toLowerCase(), proofSubmissionId: "accepted-review" })).status).toBe(200);
     chain.records.get("t1")!.status = 2;
-    Object.assign(tasks.get("t1")!, { status: "completed", verificationResult: { verdict: "pass" } });
     await escrow({ action: "verify-released", taskId: "t1", txHash: TX });
     const first = tasks.get("t1")!.settlementTx;
     expect((await escrow({ action: "prepare-release", taskId: "t1", poster: BUILDER.toLowerCase() })).status).toBe(409);

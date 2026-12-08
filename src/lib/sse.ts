@@ -55,7 +55,13 @@ function sendToLocalClients(message: string): void {
   }
 }
 
-export function broadcastEvent(type: SSEEventType, data: SSEEventPayload): void {
+async function isGuestVisible(taskId: string): Promise<boolean> {
+  const task = await getTask(taskId).catch(() => undefined);
+  return !!task && !isHiddenTask(task);
+}
+
+export async function broadcastEvent(type: SSEEventType, data: SSEEventPayload): Promise<void> {
+  if (!(await isGuestVisible(data.taskId))) return;
   const message = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 
   // Send to clients connected to this instance
@@ -65,7 +71,7 @@ export function broadcastEvent(type: SSEEventType, data: SSEEventPayload): void 
   const redis = getRedis();
   if (redis) {
     const event = JSON.stringify({ type, data, ts: Date.now() });
-    redis.lpush(SSE_EVENTS_KEY, event).then(() =>
+    await redis.lpush(SSE_EVENTS_KEY, event).then(() =>
       redis.ltrim(SSE_EVENTS_KEY, 0, MAX_EVENTS - 1)
     ).catch(() => {});
   }
@@ -83,8 +89,7 @@ export async function getRecentEvents(since: number): Promise<Array<{ type: SSEE
     }
     const taskIds = [...new Set(events.map((event) => event.data.taskId))];
     const visible = new Set((await Promise.all(taskIds.map(async (id) => {
-      const task = await getTask(id);
-      return task && !isHiddenTask(task) ? id : null;
+      return await isGuestVisible(id) ? id : null;
     }))).filter(Boolean));
     return events.reverse().filter((event) => visible.has(event.data.taskId));
   } catch {

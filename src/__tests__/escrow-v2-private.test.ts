@@ -243,3 +243,19 @@ it("treats a booked release receipt as settled even when the chain still reads f
   expect(body.record).not.toHaveProperty("amount");
   expect(body).not.toHaveProperty("address");
 });
+
+it("offers the funder a refund on a verified historical deposit whose rail was not saved", async () => {
+  Object.assign(tasks.get("task-1")!, { escrowV2Address: null, escrowV2Version: null });
+  fundingIntents.set("task-1", { address: CONTRACT, version: 3 });
+  chain.record = { ...chain.record!, funder: POSTER };
+  const response = await POST(postReq({ taskId: "task-1", action: "prepare-refund" }, cookieFor(POSTER)));
+  expect(response.status).toBe(200);
+  expect((await response.json()).payload.transactions[0].to).toBe(CONTRACT);
+});
+
+it("keeps the escrow state of a hidden favour private", async () => {
+  Object.assign(tasks.get("task-1")!, { hiddenAt: "2026-12-01" });
+  expect((await GET(getReq("task-1", null))).status).toBe(404);
+  expect((await POST(postReq({ taskId: "task-1", action: "prepare-refund" }, null))).status).toBe(404);
+  expect((await GET(getReq("task-1", cookieFor(POSTER)))).status).toBe(200);
+});

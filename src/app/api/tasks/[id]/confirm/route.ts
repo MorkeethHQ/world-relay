@@ -16,7 +16,7 @@ export async function POST(
 ) {
   const { id } = await params;
   const body = await req.json();
-  const { approved } = body;
+  const { approved, proofSubmissionId } = body;
 
   const task = await getTask(id);
   if (!task) {
@@ -52,8 +52,9 @@ export async function POST(
     }, { status: 400 });
   }
 
-  // Only onto the proof this request read (FAVOUR14). The page sends no proof
-  // token, so this guards the request's own window, not the page's.
+  if (typeof approved !== "boolean" || proofSubmissionId !== (task.proofSubmissionId ?? null)) {
+    return NextResponse.json({ error: "Reload and review the current proof before deciding." }, { status: 409 });
+  }
   const updated = await posterConfirm(id, approved, decidedFrom(task));
   if (!updated) {
     return NextResponse.json({ error: "Task not in flagged state" }, { status: 400 });

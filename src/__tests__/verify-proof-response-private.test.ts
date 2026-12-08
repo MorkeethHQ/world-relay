@@ -9,11 +9,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const POSTER = "0x2222222222222222222222222222222222222222";
 const HELPER = "0xcccccccccccccccccccccccccccccccccccccccc";
-const verdict = vi.hoisted(() => ({ v: "fail" as "pass" | "fail" }));
+const verdict = vi.hoisted(() => ({ v: "fail" as "pass" | "fail", previousImageTask: null as string | null }));
 let storedTask: any = null;
 
 vi.mock("@/lib/store", () => ({
-  getTask: async () => (storedTask ? structuredClone(storedTask) : null),
+  getTask: async (id: string) => id === verdict.previousImageTask ? { id, hiddenAt: "2026-12-01" } : (storedTask ? structuredClone(storedTask) : null),
   submitProof: async (_id: string, img: any, note: any, _i: any, submitter: string, level: any) => {
     storedTask = { ...storedTask, status: "claimed", claimant: submitter, claimantVerification: level, proofNote: note, proofImageUrl: img };
     return { ...storedTask, proofSubmissionId: "ps-1" };
@@ -40,7 +40,13 @@ vi.mock("@/lib/verify-proof", () => {
   const r = async () => ({ verdict: verdict.v, confidence: 0.95, reasoning: "checked" });
   return { verifyProof: r, verifyProofConsensus: async () => ({ ...(await r()), models: [] }), verifyProofStub: r };
 });
-vi.mock("@/lib/redis", () => ({ getRedis: () => null }));
+vi.mock("@/lib/redis", () => ({
+  getRedis: () => verdict.previousImageTask ? {
+    get: async (key: string) => key.startsWith("proofhash:") ? verdict.previousImageTask : null,
+    set: async () => "OK",
+    del: async () => 1,
+  } : null,
+}));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ ok: true }), getClientIp: () => "127.0.0.1" }));
 vi.mock("@/lib/verification-tier", () => ({ tierGateError: async () => null, getUserVerificationLevel: async () => "orb" }));
 vi.mock("@/lib/seed-caps", () => ({ checkSeedCap: async () => ({ allowed: true }), recordSeededEarn: async () => {} }));
@@ -89,6 +95,7 @@ beforeEach(() => {
   process.env.ANTHROPIC_API_KEY = "test-key";
   delete process.env.OPENROUTER_API_KEY;
   verdict.v = "fail";
+  verdict.previousImageTask = null;
 });
 
 describe("verify-proof answers with the public task view, never the stored row", () => {
@@ -133,4 +140,15 @@ describe("the distance to the exact spot is for a party only", () => {
     expect(body.task.isClaimant).toBe(true);
     expect(typeof body.distanceKm).toBe("number");
   });
+});
+
+it("a previous private upload cannot affect another favour's public verdict", async () => {
+  verdict.v = "pass";
+  verdict.previousImageTask = "private-fixture-task";
+  seed();
+  const res = await submit({ proofImageBase64: "aGVsbG8gdGVzdCBpbWFnZQ==" });
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body.verification.verdict).toBe("pass");
+  expect(JSON.stringify(body)).not.toContain("private-fixture-task");
 });

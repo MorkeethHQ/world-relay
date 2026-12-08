@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Task } from "./types";
-import type { VerificationResult } from "./verify-proof";
+import { parseProofVerdict, validConfidence, type VerificationResult } from "./verify-proof";
 import { AGENT_REGISTRY } from "./agents";
 import { rewardAmountLabel } from "./reward";
 
@@ -15,10 +15,6 @@ function extractJson(text: string): string {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fenced) return fenced[1].trim();
   return text.trim();
-}
-
-function validConfidence(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
 function detectMediaType(base64: string): "image/jpeg" | "image/png" | "image/gif" | "image/webp" {
@@ -205,9 +201,8 @@ Be fair — if the follow-up response resolves your concern, pass it. If it does
     });
 
     const text = response.content[0].type === "text" ? response.content[0].text : "";
-    const parsed = JSON.parse(extractJson(text));
-    if (!["pass", "flag", "fail"].includes(parsed.verdict) || !validConfidence(parsed.confidence) || typeof parsed.reasoning !== "string" || !parsed.reasoning.trim()) throw new Error("unreadable re-evaluation");
-    return { verdict: parsed.verdict, reasoning: parsed.reasoning, confidence: parsed.confidence };
+    const { verdict, reasoning, confidence } = parseProofVerdict(text);
+    return { verdict, reasoning, confidence };
   } catch (err) {
     console.error("[AI-Chat] Re-evaluation error:", err);
     return { verdict: "flag", reasoning: "Re-evaluation failed — flagged for manual review", confidence: 0, unavailable: true };

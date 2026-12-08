@@ -73,7 +73,7 @@ export async function GET(req: NextRequest) {
         taskId: task.id,
       }).catch(console.error);
     }
-    broadcastEvent("task:settled", {
+    await broadcastEvent("task:settled", {
       taskId: task.id,
       description: task.description.slice(0, 60),
       bountyUsdc: task.bountyUsdc,

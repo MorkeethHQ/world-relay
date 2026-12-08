@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   list: vi.fn(),
   markRefund: vi.fn(),
   expire: vi.fn(),
+  resolve: vi.fn(),
 }));
 vi.mock("@/lib/store", () => ({
   listTasks: state.list,
@@ -22,6 +23,12 @@ vi.mock("@/lib/sse", () => ({ broadcastEvent: vi.fn() }));
 vi.mock("@/lib/notifications", () => ({ notifyClaimReminder: vi.fn() }));
 vi.mock("@/lib/notifications-store", () => ({ addNotification: vi.fn(async () => {}) }));
 vi.mock("@/lib/xmtp", () => ({ postToThread: vi.fn() }));
+
+vi.mock("@/lib/escrow-funding-target", () => ({ resolveFundingTarget: state.resolve }));
+vi.mock("@/lib/favour-pots", async (original) => ({
+  ...await original<typeof import("@/lib/favour-pots")>(),
+  getFavourRecord: async () => ({ funder: state.task.poster, amount: BigInt(5_000_000), token: "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1", status: 1 }),
+}));
 
 import { GET } from "@/app/api/cron/expire-tasks/route";
 
@@ -55,4 +62,16 @@ it("reports task index failure as a failed sweep", async () => {
   }));
   expect(response.status).toBe(503);
   expect(state.list).toHaveBeenLastCalledWith({ strict: true });
+});
+
+it("sweeps a discoverable expired deposit that was never booked", async () => {
+  vi.stubEnv("CRON_SECRET", "local-cron-fixture");
+  const task = { ...state.task, poster: "0x" + "02".repeat(20), bountyUsdc: 5, escrowTxHash: null, escrowV2Address: null, escrowV2Version: null };
+  state.task = task;
+  state.list.mockResolvedValueOnce([task]);
+  state.resolve.mockResolvedValueOnce({ ...task, escrowV2Address: "0x" + "03".repeat(20), escrowV2Version: 4 });
+  const response = await GET(new NextRequest("http://localhost/api/cron/expire-tasks", {
+    headers: { authorization: "Bearer local-cron-fixture" },
+  }));
+  expect((await response.json()).escrowV2Swept).toEqual(["fixture"]);
 });

@@ -428,7 +428,7 @@ export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${str
 export async function serverRefundFavour(
   id: `0x${string}`,
   address: `0x${string}`,
-  onSubmitted?: (hash: `0x${string}`) => Promise<void>,
+  beforeBroadcast?: (hash: `0x${string}`) => Promise<boolean>,
   reserve?: () => Promise<boolean>,
 ): Promise<string | null> {
   const account = operatorAccount();
@@ -437,8 +437,12 @@ export async function serverRefundFavour(
   const pub = publicClient();
   const ready = await pub.simulateContract({ ...refund, account }).then(() => true, () => false);
   if (!ready || (reserve && !await reserve())) return null;
-  const hash = await walletClient().writeContract(refund);
-  await onSubmitted?.(hash);
+  const client = walletClient();
+  const prepared = await client.prepareTransactionRequest({ to: address, data: encodeFunctionData(refund) });
+  const serializedTransaction = await client.signTransaction(prepared);
+  const hash = keccak256(serializedTransaction);
+  if (beforeBroadcast && !await beforeBroadcast(hash)) return null;
+  await client.sendRawTransaction({ serializedTransaction });
   const receipt = await pub.waitForTransactionReceipt({ hash }).catch(() => null);
   return receipt?.transactionHash === hash && receipt.status === "success" ? hash : null;
 }

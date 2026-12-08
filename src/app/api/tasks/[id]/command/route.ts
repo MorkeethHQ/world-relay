@@ -45,7 +45,7 @@ export async function POST(
   await addMessage(id, sender, message, claim);
 
   // Process the command
-  const response = await processIncomingMessage(id, sender, message, imageBase64);
+  const response = await processIncomingMessage(id, sender, message, imageBase64, claim);
 
   if (response) {
     // Post the bot response to the thread

@@ -180,18 +180,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Missing taskId or proof (image or note)" }, { status: 400 });
   }
 
-  // Duplicate image detection — hash first image and check if reused
-  let duplicateWarning: string | null = null;
-  if (proofImages.length > 0 && redis) {
-    const imgHash = await computeImageHash(proofImages[0]);
-    const hashKey = `proofhash:${imgHash}`;
-    const existing = await redis.get(hashKey);
-    if (existing && existing !== taskId) {
-      duplicateWarning = `Same image was submitted for task ${existing}`;
-    }
-    await redis.set(hashKey, taskId, { ex: 86400 * 30 });
-  }
-
   const task = await getTask(taskId);
   if (!task) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 });
@@ -223,9 +211,9 @@ export async function POST(req: NextRequest) {
   // it. A direct proof would take it without one (FAVOUR14 round 1, finding 7).
   if (task.status === "open" && task.claimCode && body.claimCode !== task.claimCode) {
     return NextResponse.json({
-      error: "Claim this favour with its code first",
+      error: "Access code required",
       requiresCode: true,
-      message: "This is a restricted bounty. Claim it with the claim code, then send your proof.",
+      message: "Enter the access code for this favour.",
     }, { status: 403 });
   }
   // If already claimed by someone else, only that person can submit
@@ -423,6 +411,18 @@ export async function POST(req: NextRequest) {
   if (!savedProof) {
     return NextResponse.json({ error: "Someone else is already working on this", code: "proof_not_saved" }, { status: 409 });
   }
+  let duplicateWarning: string | null = null;
+  if (proofImages.length > 0 && redis && !isHiddenTask(task) && !isHiddenTask(savedProof)) {
+    const imgHash = await computeImageHash(proofImages[0]);
+    const hashKey = `proofhash:${imgHash}`;
+    const existing = await redis.get<string>(hashKey);
+    if (existing && existing !== taskId) {
+      const earlier = await getTask(existing);
+      if (earlier && !isHiddenTask(earlier)) duplicateWarning = "This image has been used on another favour";
+    }
+    await redis.set(hashKey, taskId, { ex: 86400 * 30 });
+  }
+
   // The verdict below applies only to this proof, by this person.
   // It names the claim too (FAVOUR14), and every message about it carries
   // that claim, so a late write never reaches the next helper's thread.
@@ -440,7 +440,7 @@ export async function POST(req: NextRequest) {
 
   // A private Welcome instance is one person's. The live feed reaches guests,
   // so it never carries one (FAVOUR14 round 1, finding 6).
-  if (!isHiddenTask(savedProof) && !isHiddenTask(task)) broadcastEvent("task:proof", {
+  if (!isHiddenTask(savedProof) && !isHiddenTask(task)) await broadcastEvent("task:proof", {
     taskId,
     description: task.description.slice(0, 60),
     location: task.location,
@@ -511,7 +511,7 @@ export async function POST(req: NextRequest) {
     // No verdict is stored, nothing is credited, nobody is notified of a flag.
     // A favour that was open goes back to open; a person who already held it
     // keeps it, with the stale verdict removed.
-    const released = await releaseUncheckedProof(taskId, submitter, wasOpenAtLoad).catch((err) => { console.error(err); return null; });
+    const released = await releaseUncheckedProof(taskId, wasOpenAtLoad, checked).catch((err) => { console.error(err); return null; });
     trackEvent("check_unavailable", { taskId }).catch(() => {});
     // Say where the proof is ONLY when the row that came back confirms it. A
     // cleanup that failed, or returned nothing, is "not confirmed" (null): by
@@ -934,7 +934,7 @@ export async function POST(req: NextRequest) {
     fireWebhook(finalTask).catch(console.error);
   }
 
-  if (finalTask && !isHiddenTask(task) && !isHiddenTask(finalTask)) broadcastEvent("task:verified", {
+  if (finalTask && !isHiddenTask(task) && !isHiddenTask(finalTask)) await broadcastEvent("task:verified", {
     taskId,
     description: task.description.slice(0, 60),
     location: task.location,

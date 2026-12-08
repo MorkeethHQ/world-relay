@@ -77,16 +77,16 @@ afterEach(() => { process.env = { ...ENV }; });
 
 describe("confirm: only the poster's own session approves", () => {
   it("the doer's cookie naming the poster is refused, and nothing is approved", async () => {
-    const res = await CONFIRM(req("/api/tasks/t1/confirm", { poster: POSTER, approved: true }, DOER), { params });
+    const res = await CONFIRM(req("/api/tasks/t1/confirm", { poster: POSTER, approved: true, proofSubmissionId: null }, DOER), { params });
     expect(res.status).toBe(403);
     expect(spy.posterConfirm).not.toHaveBeenCalled();
   });
   it("no cookie is refused", async () => {
-    expect([401, 403]).toContain((await CONFIRM(req("/api/tasks/t1/confirm", { poster: POSTER, approved: true }), { params })).status);
+    expect([401, 403]).toContain((await CONFIRM(req("/api/tasks/t1/confirm", { poster: POSTER, approved: true, proofSubmissionId: null }), { params })).status);
     expect(spy.posterConfirm).not.toHaveBeenCalled();
   });
   it("the poster's own cookie gets through", async () => {
-    await CONFIRM(req("/api/tasks/t1/confirm", { poster: POSTER, approved: true }, POSTER), { params });
+    await CONFIRM(req("/api/tasks/t1/confirm", { poster: POSTER, approved: true, proofSubmissionId: null }, POSTER), { params });
     expect(spy.posterConfirm).toHaveBeenCalled();
   });
 });
@@ -123,7 +123,7 @@ describe("feedback-tasks: points only to the session's own wallet", () => {
 describe("confirm and dispute take the poster from the session", () => {
   it("no cookie: reauth_required, so the page can ask for a signature", async () => {
     for (const call of [
-      () => CONFIRM(req("/api/tasks/t1/confirm", { poster: "p_masked", approved: true }), { params }),
+      () => CONFIRM(req("/api/tasks/t1/confirm", { poster: "p_masked", approved: true, proofSubmissionId: null }), { params }),
       () => DISPUTE(req("/api/tasks/t1/dispute", { poster: "p_masked" }), { params }),
     ]) {
       const res = await call();
@@ -134,7 +134,7 @@ describe("confirm and dispute take the poster from the session", () => {
     expect(spy.mediateDispute).not.toHaveBeenCalled();
   });
   it("the poster's own cookie works whatever the body says (a masked public id)", async () => {
-    await CONFIRM(req("/api/tasks/t1/confirm", { poster: "p_masked", approved: true }, POSTER), { params });
+    await CONFIRM(req("/api/tasks/t1/confirm", { poster: "p_masked", approved: true, proofSubmissionId: null }, POSTER), { params });
     expect(spy.posterConfirm).toHaveBeenCalled();
   });
 });

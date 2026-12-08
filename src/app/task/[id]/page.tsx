@@ -1237,7 +1237,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
             size="lg"
             className="w-full min-h-[48px]"
             onClick={() => signAndVerify("prepare-release", "verify-released", "released")}
-            disabled={busy !== null || !funded || (task.status !== "completed" || task.verificationResult?.verdict !== "pass")}
+            disabled={busy !== null || !funded || !task.proofSubmissionId || (!task.proofNote && !task.proofImageUrl && !task.proofImages?.length) || (task.status !== "completed" || task.verificationResult?.verdict !== "pass")}
           >
             {busy === "prepare-release" ? "Confirm in World App..." : `Confirm & release $${task.bountyUsdc}`}
           </Button>
@@ -1330,12 +1330,10 @@ function DisputeActions({ task, viewer, onAction }: { task: Task; viewer: string
       const res = await sendWithReauth(() => fetch(`/api/tasks/${task.id}/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        // The server takes the poster from the session; the field is only a
-        // hint. task.poster is a masked public id when the session has expired.
-        body: JSON.stringify({ poster: viewer, approved }),
+        body: JSON.stringify({ approved, proofSubmissionId: task.proofSubmissionId ?? null }),
       }), viewer);
       if (res.ok) {
-        setResult({ type: "success", message: approved ? "Proof approved — USDC released" : "Proof rejected" });
+        setResult({ type: "success", message: approved ? "Proof approved" : "Proof rejected" });
         onAction();
       } else {
         const data = await res.json();
@@ -1767,6 +1765,11 @@ export default function TaskDetailPage() {
     });
   }
 
+  const paid = !!task.settlementTx && !task.pendingRelease;
+  const hasProofImages = !!task.proofImages?.length || !!task.proofImageUrl;
+  const hasProof = hasProofImages || !!task.proofNote;
+  const paidProjectReview = !!task.companyCampaignId && task.rewardType === "usdc-v2";
+
   // Step 5: Terminal state
   if (isTerminal) {
     const terminalTime = new Date(createdTime + 4200_000).toISOString(); // ~1h10m after creation
@@ -1774,13 +1777,13 @@ export default function TaskDetailPage() {
       done: true,
       label:
         task.status === "completed"
-          ? (task.rewardType === "points" ? "Points Awarded" : "USDC Released")
+          ? (task.rewardType === "points" ? "Points Awarded" : paid ? "USDC Released" : "Proof Accepted")
           : task.status === "failed"
           ? "Verification Failed"
           : "Deadline Passed",
       detail:
         task.status === "completed"
-          ? (task.rewardType === "points" ? `${Math.round(task.bountyUsdc)} pts awarded to runner` : `$${task.bountyUsdc} USDC sent to runner`)
+          ? (task.rewardType === "points" ? `${Math.round(task.bountyUsdc)} pts awarded to runner` : paid ? "Payment confirmed on chain" : "Waiting for confirmed payment")
           : task.status === "failed"
           ? "Proof did not meet requirements"
           : "Task expired without completion",
@@ -1914,7 +1917,7 @@ export default function TaskDetailPage() {
 
         <h1 className="favour-task-heading text-gray-900">{task.description}</h1>
 
-        {task.rewardType === "usdc-v2" && !["cancelled", "failed"].includes(task.status) && (
+        {task.rewardType === "usdc-v2" && (!paidProjectReview || !hasProof) && !["cancelled", "failed"].includes(task.status) && (
           <EscrowV2Panel task={task} onAction={fetchData} />
         )}
 
@@ -1995,7 +1998,7 @@ export default function TaskDetailPage() {
         </CollapsibleSection>
 
         {/* ===== PROOF PHOTO SECTION ===== */}
-        {(task.proofImages || task.proofImageUrl) && (
+        {hasProof && (
           <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden shadow-sm">
             <div className="px-4 pt-4 pb-3">
               <p className="text-xs text-gray-400 uppercase tracking-wider font-medium">
@@ -2004,7 +2007,7 @@ export default function TaskDetailPage() {
             </div>
 
             {/* Image(s) */}
-            <div className="px-3 sm:px-4">
+            {hasProofImages && <div className="px-3 sm:px-4">
               {task.proofImages && task.proofImages.length > 1 ? (
                 <div className="flex gap-2 overflow-x-auto pb-1">
                   {task.proofImages.map((url, i) => (
@@ -2016,7 +2019,7 @@ export default function TaskDetailPage() {
               ) : (
                 <ProofImage url={task.proofImages?.[0] || task.proofImageUrl!} />
               )}
-            </div>
+            </div>}
 
             {/* Proof note */}
             {task.proofNote && (
@@ -2052,6 +2055,10 @@ export default function TaskDetailPage() {
               </div>
             )}
           </div>
+        )}
+
+        {paidProjectReview && hasProof && !["cancelled", "failed"].includes(task.status) && (
+          <EscrowV2Panel task={task} onAction={fetchData} />
         )}
 
         {/* ===== AI VERDICT (collapsible) ===== */}
@@ -2108,7 +2115,7 @@ export default function TaskDetailPage() {
             badge={
               isPointsReward(task) ? (
                 <span className="text-xs text-gray-400">{rewardAmountLabel(task)}</span>
-              ) : isRealMoney(task) && task.status === "completed" ? (
+              ) : isRealMoney(task) && paid ? (
                 <span className="text-xs font-bold text-success-700">Paid</span>
               ) : (
                 <span className="text-xs text-gray-400">${task.bountyUsdc}</span>

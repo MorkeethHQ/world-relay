@@ -56,7 +56,8 @@ vi.mock("@/lib/escrow-refund-attempt", () => ({
   refundRetryReady: async () => true,
   readRefundAttempt: async () => ({ pending: false, hash: null, raw: null, retryAt: 0 }),
   reserveRefundAttempt: async () => "pending:fixture",
-  saveRefundHash: async () => {},
+  saveRefundHash: async () => true,
+  refundSubmissionHashes: async () => [],
 }));
 
 vi.mock("@/lib/favour-pots", async (importOriginal) => {
@@ -94,7 +95,7 @@ vi.mock("@/lib/store", () => ({
     const t = tasks.get(id);
     if (!t || t.settlementTx || t.escrowV2RefundTx || String(t.claimant).toLowerCase() !== expected.claimant.toLowerCase()) return null;
     if (t.status !== "completed" || (t.verificationResult as { verdict?: string } | null)?.verdict !== "pass" || expected.proofSubmissionId !== (t.proofSubmissionId ?? null)) return null;
-    t.paymentClaim = { claimId: t.claimId ?? null, recipient: t.claimant };
+    t.paymentClaim = { claimId: t.claimId ?? null, recipient: t.claimant, proofSubmissionId: expected.proofSubmissionId };
     return t;
   },
   listTasks: async () => Array.from(tasks.values()),
@@ -105,6 +106,7 @@ vi.mock("@/lib/store", () => ({
     Object.assign(t, { escrowTxHash: info.fundTxHash, escrowV2Address: info.contractAddress, escrowV2Version: info.version });
     return t;
   },
+  recordUnmatchedEscrowPayout: async () => {},
   markEscrowV2Settled: async (task: { id: string }, tx: string) => {
     const t = tasks.get(task.id);
     if (!t || !t.escrowV2Address) return null;
@@ -388,7 +390,7 @@ describe("D. release", () => {
   });
 
   it("does not credit the listed helper when the confirmed payout names a different recipient", async () => {
-    seed(pinned);
+    seed({ ...pinned, paymentClaim: { claimId: null, recipient: HELPER, proofSubmissionId: "approved-proof" } });
     chain.favour = funded({ status: 2 });
     chain.eventTx = TX;
     chain.payout = { recipient: POSTER, net: BigInt("97500"), fee: BigInt("2500") };
@@ -397,7 +399,7 @@ describe("D. release", () => {
   });
 
   it("verify-released only when the chain shows Released and an event exists", async () => {
-    seed(pinned);
+    seed({ ...pinned, paymentClaim: { claimId: null, recipient: HELPER, proofSubmissionId: "approved-proof" } });
     chain.favour = funded();
     expect((await post({ action: "verify-released", taskId: "fav-1" })).status).toBe(409);
     chain.favour = funded({ status: 2 });

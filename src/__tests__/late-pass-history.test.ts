@@ -114,19 +114,19 @@ describe("a late pass writes the person's History row", () => {
 
   it("poster approval: one row. A rejection: none", async () => {
     const id = await flagged();
-    expect((await call(confirm, id, { approved: true, poster: POSTER })).status).toBe(200);
+    expect((await call(confirm, id, { approved: true, proofSubmissionId: (await decisionFor(id)).proofSubmissionId })).status).toBe(200);
     expect(await listContributions(ANA)).toHaveLength(1);
     expect((await listContributions(ANA))[0]).toMatchObject({ taskId: id, points: 12, proofNote: "coffee, on the balcony" });
 
     const other = await flagged({ description: "Show us the view from where you are standing right now" });
-    expect((await call(confirm, other, { approved: false, poster: POSTER })).status).toBe(200);
+    expect((await call(confirm, other, { approved: false, proofSubmissionId: (await decisionFor(other)).proofSubmissionId })).status).toBe(200);
     expect(await listContributions(ANA)).toHaveLength(1);
   });
 
   it("approving the same proof twice credits once and writes one row (single-reply favour)", async () => {
     const id = await flagged({ maxCompletions: 1 });
-    expect((await call(confirm, id, { approved: true, poster: POSTER })).status).toBe(200);
-    const second = await call(confirm, id, { approved: true, poster: POSTER });
+    expect((await call(confirm, id, { approved: true, proofSubmissionId: (await decisionFor(id)).proofSubmissionId })).status).toBe(200);
+    const second = await call(confirm, id, { approved: true, proofSubmissionId: (await decisionFor(id)).proofSubmissionId });
     expect(second.status).toBe(400);
     expect(rep.recordCompletion).toHaveBeenCalledTimes(1);
     expect(await listContributions(ANA)).toHaveLength(1);
@@ -155,7 +155,7 @@ describe("a late pass writes the person's History row", () => {
 
   it("a campaign favour keeps its campaign on the row, and a money favour shows 0 points", async () => {
     const id = await flagged({ campaignId: "first-favour", maxCompletions: 1000 });
-    await call(confirm, id, { approved: true, poster: POSTER });
+    await call(confirm, id, { approved: true, proofSubmissionId: (await decisionFor(id)).proofSubmissionId });
     expect((await listContributions(ANA))[0]).toMatchObject({ campaignId: "first-favour", points: 12 });
     const { latePassContribution } = await import("@/lib/completions");
     const money = latePassContribution({ id: "m", description: "d", bountyUsdc: 5, rewardType: "usdc-v2", proofImageUrl: null, proofNote: "n", campaignId: undefined, companyCampaignId: undefined }, 0);
@@ -228,4 +228,14 @@ describe("a late pass writes the person's History row", () => {
       expect(readFileSync(`src/app/api/tasks/[id]/${r}/route.ts`, "utf8"), r).toContain("recordLatePassHistory(");
     }
   });
+});
+
+it("refuses a poster decision after the helper submits a different proof", async () => {
+  const id = await flagged();
+  const original = await decisionFor(id);
+  await submitProof(id, null, "replacement proof", null, ANA, "orb");
+  await completeTask(id, { verdict: "flag", reasoning: "Still needs review", confidence: 0.6 }, await decisionFor(id));
+  const result = await call(confirm, id, { approved: true, proofSubmissionId: original.proofSubmissionId });
+  expect(result.status).toBe(409);
+  expect(rep.recordCompletion).not.toHaveBeenCalled();
 });

@@ -1,4 +1,4 @@
-import { readRefundAttempt, reserveRefundAttempt, saveRefundHash } from "@/lib/escrow-refund-attempt";
+import { readRefundAttempt, reserveRefundAttempt, refundSubmissionHashes, saveRefundHash } from "@/lib/escrow-refund-attempt";
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import {
@@ -31,8 +31,8 @@ import {
 import { escrowV2DeadlineFor, escrowV2MaxConcurrent, usdToUnits } from "@/lib/escrow-v2";
 import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { USDC_ADDRESS } from "@/lib/contracts";
-import { decidedFrom, hasAcceptedProof } from "@/lib/claim-epoch";
-import { lockPaymentClaim, markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
+import { decidedFrom, hasPaymentApproval } from "@/lib/claim-epoch";
+import { getTask, lockPaymentClaim, recordUnmatchedEscrowPayout, markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
 import { recordCompletion, getReputation } from "@/lib/reputation";
 import { recordFavourCompleted, completionPointsFor } from "@/lib/proof-of-favour";
@@ -88,10 +88,18 @@ function matchesRefundDeposit(task: Task, record: NonNullable<Awaited<ReturnType
 async function bookRelease(task: Task, txHash: string, id: `0x${string}`, gross: bigint, feeBps: number) {
   const payout = await readFavourPayout(txHash, id, addressFor(task));
   const expected = splitFee(gross, feeBps);
-  if (!hasAcceptedProof(task) || !payout || !task.claimant || payout.recipient.toLowerCase() !== task.claimant.toLowerCase() ||
-      gross !== usdToUnits(task.bountyUsdc) || payout.net !== expected.net || payout.fee !== expected.fee) return null;
+  if (!payout) return null;
   const paidUsdc = Number(payout.net) / 1_000_000;
-  const updated = await markEscrowV2Settled(task, txHash, paidUsdc);
+  const updated = hasPaymentApproval(task) && payout.recipient.toLowerCase() === task.claimant?.toLowerCase() &&
+    gross === usdToUnits(task.bountyUsdc) && payout.net === expected.net && payout.fee === expected.fee
+    ? await markEscrowV2Settled(task, txHash, paidUsdc)
+    : null;
+  if (!updated) {
+    const latest = await getTask(task.id);
+    if (latest?.settlementTx === txHash) return latest;
+    await recordUnmatchedEscrowPayout(task, txHash, payout.recipient, paidUsdc);
+    return null;
+  }
   if (updated && task.claimant) {
     recordCompletion(task.claimant, paidUsdc, task.verificationResult?.confidence ?? 0.75, task.claimantVerification || undefined, true).catch(console.error);
     getReputation(task.claimant)
@@ -115,10 +123,13 @@ async function bookRelease(task: Task, txHash: string, id: `0x${string}`, gross:
 }
 
 /** GET ?taskId= state for a version-4 task, same shape as V2_1 plus the fee. */
-export async function v4State(req: NextRequest, task: Task) {
+export async function v4State(req: NextRequest, task: Task, recoveringBinding = false) {
   const id = idFor(task);
   const address = addressFor(task);
   const rec = id ? await getFavourRecord(id, address) : null;
+  if (recoveringBinding && (!rec || rec.status === FavourStatus.None || !matchesRefundDeposit(task, rec))) {
+    return NextResponse.json({ error: "Escrow binding requires reconciliation before this operation." }, { status: 409 });
+  }
   const nowS = BigInt(Math.floor(Date.now() / 1000));
   const feeBps = rec && rec.status !== FavourStatus.None ? rec.feeBps : await currentFeeBps(address);
   const gross = rec && rec.status !== FavourStatus.None ? rec.amount : usdToUnits(task.bountyUsdc);
@@ -263,12 +274,12 @@ export async function handleV4(
         return NextResponse.json({ error: stalePayment }, { status: 409 });
       }
       const rec = await getFavourRecord(id, address);
-      if (!rec || rec.status !== FavourStatus.Funded) {
+      if (!rec || rec.status !== FavourStatus.Funded || !matchesRefundDeposit(task, rec)) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
       // The payment names this claim's helper, and from now on no decline can
       // hand the favour to someone else (FAVOUR13 review, finding 2).
-      const locked = await lockPaymentClaim(task.id, decidedFrom(task));
+      const locked = await lockPaymentClaim(task.id, decidedFrom(task), task);
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       return NextResponse.json({
         rail: FAVOUR_POTS_VERSION,
@@ -285,11 +296,11 @@ export async function handleV4(
       if (!task.escrowV2Address || !id) return NextResponse.json({ error: "Not a funded favour" }, { status: 400 });
       if (!isWallet(task.claimant)) return NextResponse.json({ error: "Nobody has done this favour yet" }, { status: 400 });
       const rec = await getFavourRecord(id, address);
-      if (!rec || rec.status !== FavourStatus.Funded) {
+      if (!rec || rec.status !== FavourStatus.Funded || !matchesRefundDeposit(task, rec)) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
       if (body.proofSubmissionId !== (task.proofSubmissionId ?? null)) return NextResponse.json({ error: stalePayment }, { status: 409 });
-      const locked = await lockPaymentClaim(task.id, decidedFrom(task));
+      const locked = await lockPaymentClaim(task.id, decidedFrom(task), task);
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       const hash = await serverReleaseFavour(id, locked.claimant, address);
       const updated = await bookRelease(locked, hash, id, rec.amount, rec.feeBps);
@@ -376,6 +387,9 @@ export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | 
   }
   const rec = await getFavourRecord(id, address);
   if (rec?.status === FavourStatus.Refunded) {
+    for (const hash of await refundSubmissionHashes(address, id)) {
+      if (hash !== attempt.hash && await verifyPotsReceipt(hash, EVENT_FAVOUR_REFUNDED, id, address)) return { txHash: hash };
+    }
     const txHash = await findPotsEventTx(EVENT_FAVOUR_REFUNDED, id, address);
     return txHash && await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
   }
@@ -384,7 +398,7 @@ export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | 
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
   let reservation: string | null = null;
   const txHash = await serverRefundFavour(id, address, async (hash) => {
-    if (reservation) await saveRefundHash(address, id, reservation, hash);
+    return reservation !== null && await saveRefundHash(address, id, reservation, hash);
   }, async () => {
     reservation = await reserveRefundAttempt(address, id, attempt);
     return reservation !== null;

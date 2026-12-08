@@ -3,7 +3,7 @@ import { postClaimNotification, postClaimBriefing } from "./xmtp";
 import { generateClaimBriefing } from "./ai-chat";
 import { notifyTaskClaimed } from "./notifications";
 import { processAgentQuery } from "./xmtp-agent";
-import { boundEscrowOpen } from "./claim-epoch";
+import { boundEscrowOpen, claimTag, type ClaimTag } from "./claim-epoch";
 import { EscrowV2Status, getEscrowV2Record } from "./escrow-v2";
 import { rewardAmountLabel } from "./reward";
 import type { Task } from "./types";
@@ -132,7 +132,8 @@ export async function processIncomingMessage(
   taskId: string,
   sender: string,
   message: string,
-  imageBase64?: string
+  imageBase64?: string,
+  about?: ClaimTag,
 ): Promise<string | null> {
   const command = parseCommand(message);
 
@@ -150,6 +151,8 @@ export async function processIncomingMessage(
       `Task not found. It may have been removed.`,
     ].join("\n");
   }
+
+  if (about !== undefined && claimTag(task) !== about) return null;
 
   switch (command) {
     case "status":

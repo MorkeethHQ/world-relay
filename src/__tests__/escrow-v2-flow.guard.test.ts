@@ -117,6 +117,13 @@ vi.mock("@/lib/store", () => ({
     t.escrowV2Version = info.version;
     return t;
   },
+  lockPaymentClaim: async (id: string, expected: { proofSubmissionId: string | null }) => {
+    const row = tasks.get(id);
+    if (!row || !expected.proofSubmissionId || expected.proofSubmissionId !== row.proofSubmissionId) return null;
+    row.paymentClaim = { claimId: row.claimId ?? null, recipient: row.claimant, proofSubmissionId: expected.proofSubmissionId };
+    return row;
+  },
+  recordUnmatchedEscrowPayout: async () => {},
   markEscrowV2Settled: async (task: { id: string }, tx: string) => {
     const t = tasks.get(task.id);
     if (!t || t.rewardType !== "usdc-v2" || !t.escrowV2Address) return null;
@@ -458,7 +465,7 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
   });
 
   it("verify-released books USDC exactly once on chain-shown Released", async () => {
-    seedV2Task({ status: "completed", verificationResult: { verdict: "pass" }, escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
+    seedV2Task({ status: "completed", verificationResult: { verdict: "pass" }, proofSubmissionId: "accepted-proof", paymentClaim: { claimId: null, recipient: CLAIMANT, proofSubmissionId: "accepted-proof" }, escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 2 };
     chain.eventTx = "0x" + "cd".repeat(32);
     const res = await escrowPOST(escrowReq({ action: "verify-released", taskId: "task-1" }));

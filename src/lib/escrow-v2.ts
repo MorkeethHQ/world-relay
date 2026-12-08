@@ -1,4 +1,4 @@
-import { refundRetryReady, readRefundAttempt, reserveRefundAttempt, saveRefundHash } from "./escrow-refund-attempt";
+import { refundRetryReady, readRefundAttempt, reserveRefundAttempt, refundSubmissionHashes, saveRefundHash } from "./escrow-refund-attempt";
 /**
  * FavourEscrowV2 — the new money rail (World Chain mainnet, chain id 480).
  *
@@ -516,6 +516,9 @@ export async function refundExpiredEscrowV2(
   }
   const rec = await getEscrowV2Record(appTaskId, address);
   if (rec?.status === EscrowV2Status.Refunded) {
+    for (const hash of await refundSubmissionHashes(address, id)) {
+      if (hash !== attempt.hash && await verifyEscrowV2Receipt(hash, ESCROW_V2_EVENT_REFUNDED, appTaskId, address)) return { txHash: hash };
+    }
     const txHash = await findEscrowV2EventTx(appTaskId, ESCROW_V2_EVENT_REFUNDED, address);
     return txHash && await verifyEscrowV2Receipt(txHash, ESCROW_V2_EVENT_REFUNDED, appTaskId, address) ? { txHash } : null;
   }
@@ -538,8 +541,11 @@ export async function refundExpiredEscrowV2(
   if (!ready) return null;
   const reservation = await reserveRefundAttempt(address, id, attempt);
   if (!reservation) return null;
-  const txHash = await client.writeContract(refund);
-  await saveRefundHash(address, id, reservation, txHash);
+  const prepared = await client.prepareTransactionRequest({ to: address, data: encodeFunctionData(refund) });
+  const serializedTransaction = await client.signTransaction(prepared);
+  const txHash = keccak256(serializedTransaction);
+  if (!await saveRefundHash(address, id, reservation, txHash)) return null;
+  await client.sendRawTransaction({ serializedTransaction });
   const receipt = await publicClient().waitForTransactionReceipt({ hash: txHash }).catch(() => null);
   if (receipt?.status !== "success" || receipt.transactionHash.toLowerCase() !== txHash.toLowerCase()) return null;
   const confirmed = receipt.logs.some((log) =>

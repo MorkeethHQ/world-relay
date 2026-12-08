@@ -42,7 +42,7 @@ vi.mock("@/lib/favour-pots", async (orig) => {
   return { ...actual, getFavourRecord: vi.fn(async () => chain.favour) };
 });
 
-import { createTask, claimTask, submitProof, completeTask, setFollowUp, resolveFollowUp, posterConfirm, getTask } from "@/lib/store";
+import { createTask, claimTask, submitProof, completeTask, setFollowUp, resolveFollowUp, posterConfirm, getTask, lockPaymentClaim, markEscrowV2Settled, releaseUncheckedProof } from "@/lib/store";
 import { GET as readThread } from "@/app/api/tasks/[id]/messages/route";
 import { POST as postCommand } from "@/app/api/tasks/[id]/command/route";
 import { POST as claimRoute } from "@/app/api/tasks/[id]/claim/route";
@@ -121,7 +121,7 @@ describe("finding 2: a FavourPots payment pays only the helper who holds the fav
   const prepare = (id: string, task: any, recipient: string | undefined = ANA) => handleV4(
     new NextRequest("http://localhost/api/escrow-v2", { method: "POST", headers: { cookie: cookie(POSTER) } }),
     "prepare-release", task, { poster: POSTER, recipient, proofSubmissionId: task.proofSubmissionId ?? null });
-  const potsRecord = () => ({ status: FavourStatus.Funded, amount: BigInt(5_000_000), feeBps: 250, deadline: BigInt(9_999_999_999), funder: POSTER, releaser: POSTER, token: "0x" });
+  const potsRecord = () => ({ status: FavourStatus.Funded, amount: BigInt(5_000_000), feeBps: 250, deadline: BigInt(9_999_999_999), funder: POSTER, releaser: POSTER, token: "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1" });
 
   it("refuses to prepare payment for a flagged proof and leaves the claim unlocked", async () => {
     const { id } = await flaggedWithFollowUp(potsFunded);
@@ -160,7 +160,7 @@ describe("round 1: the payment names the helper the poster saw, and the lock end
   const prepare = (task: any, recipient?: string) => handleV4(
     new NextRequest("http://localhost/api/escrow-v2", { method: "POST", headers: { cookie: cookie(POSTER) } }),
     "prepare-release", task, { poster: POSTER, recipient, proofSubmissionId: task.proofSubmissionId ?? null });
-  const potsRecord = () => ({ status: FavourStatus.Funded, amount: BigInt(5_000_000), feeBps: 250, deadline: BigInt(9_999_999_999), funder: POSTER, releaser: POSTER, token: "0x" });
+  const potsRecord = () => ({ status: FavourStatus.Funded, amount: BigInt(5_000_000), feeBps: 250, deadline: BigInt(9_999_999_999), funder: POSTER, releaser: POSTER, token: "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1" });
 
   it("finding 1: a screen that showed Ana gets no payload once Ben holds the favour", async () => {
     const { id, decided } = await flaggedWithFollowUp(potsFunded);
@@ -313,4 +313,33 @@ describe("finding 4: legacy chats stay with the claim they were written in", () 
     await legacyMessage(id, "relay-bot", "TEST DATA late legacy write", new Date());
     expect(await thread(id, BEN)).not.toContain("TEST DATA late legacy write");
   });
+});
+
+it("reserves the exact proof for bound and FavourPots escrow and refuses a different proof", async () => {
+  for (const funding of [boundFunded, potsFunded]) {
+    const id = await newTask(funding);
+    await claimTask(id, ANA, undefined, { boundPayee: ANA });
+    const saved = (await submitProof(id, null, "TEST DATA accepted proof", null, ANA, undefined, { boundPayee: ANA }))!;
+    const expected = { claimant: ANA, claimId: saved.claimId ?? null, proofSubmissionId: saved.proofSubmissionId! };
+    await completeTask(id, { verdict: "pass", reasoning: "TEST DATA", confidence: 0.9 }, expected);
+    const approved = await lockPaymentClaim(id, expected);
+    expect(approved?.paymentClaim).toMatchObject({
+      claimId: expected.claimId, proofSubmissionId: expected.proofSubmissionId, recipient: ANA,
+    });
+    const changed = { ...(await row(id)), proofSubmissionId: "replacement-proof" };
+    await put(id, changed);
+    expect(await lockPaymentClaim(id, { ...expected, proofSubmissionId: "replacement-proof" })).toBeNull();
+    expect(await markEscrowV2Settled((await getTask(id))!, FUND_TX, 5)).toBeNull();
+    expect((await row(id)).settlementTx).toBeFalsy();
+    await put(id, approved);
+    expect(await markEscrowV2Settled(approved!, FUND_TX, 5)).toMatchObject({ settlementTx: FUND_TX });
+  }
+});
+
+it("leaves a replacement proof in place when an older verification fails to run", async () => {
+  const id = await newTask();
+  const first = (await submitProof(id, null, "first proof", null, ANA))!;
+  const second = (await submitProof(id, null, "replacement proof", null, ANA))!;
+  await releaseUncheckedProof(id, true, { claimant: ANA, claimId: first.claimId!, proofSubmissionId: first.proofSubmissionId! });
+  expect(await getTask(id)).toMatchObject({ status: "claimed", proofSubmissionId: second.proofSubmissionId, proofNote: "replacement proof" });
 });

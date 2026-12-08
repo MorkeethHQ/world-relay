@@ -15,6 +15,14 @@ export function hasAcceptedProof(task: Pick<Task, "status" | "claimant" | "verif
   return !!task.claimant && task.status === "completed" && task.verificationResult?.verdict === "pass";
 }
 
+export function hasPaymentApproval(task: Task): boolean {
+  const approved = task.paymentClaim;
+  return !!approved && !!approved.proofSubmissionId && hasAcceptedProof(task) &&
+    approved.proofSubmissionId === task.proofSubmissionId &&
+    approved.claimId === (task.claimId ?? null) &&
+    approved.recipient.toLowerCase() === task.claimant?.toLowerCase();
+}
+
 // What a message writer passes (lib/messages): the claim the message is about,
 // SHARED, or a wallet-scoped tag for new messages on a legacy claim. Always taken from the row the
 // writer read when it decided to write, never looked up at write time: a late
@@ -27,6 +35,10 @@ export const SHARED = "shared";
 export function claimTag(task: Pick<Task, "claimant" | "claimId">): ClaimTag {
   if (!task.claimant) return SHARED;
   return task.claimId ?? `legacy:${task.claimant.toLowerCase()}`;
+}
+
+export function hasEscrowBinding(task: Pick<Task, "escrowV2Version" | "escrowV2Address">): boolean {
+  return [2, 3, 4].includes(task.escrowV2Version ?? 0) && /^0x[0-9a-f]{40}$/i.test(task.escrowV2Address ?? "");
 }
 
 // A funded v2/v3 escrow, neither released nor refunded. It pays the wallet

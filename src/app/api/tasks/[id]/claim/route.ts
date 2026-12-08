@@ -187,7 +187,7 @@ export async function POST(
     if (briefing) await postClaimBriefing(updated.id, updated.claimId ?? null, briefing);
   }).catch(console.error);
 
-  broadcastEvent("task:claimed", {
+  await broadcastEvent("task:claimed", {
     taskId: updated.id,
     description: updated.description.slice(0, 60),
     location: updated.location,

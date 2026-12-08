@@ -18,7 +18,8 @@ vi.mock("@/lib/redis", () => {
   return {
     getRedis: () => ({
       get: async (key: string) => live(key)?.v ?? null,
-      eval: async (_script: string, [key]: string[], [expected, next, ttl]: [string, string, number?]) => {
+      sadd: async () => 1,
+    eval: async (_script: string, [key]: string[], [expected, next, ttl]: [string, string, number?]) => {
         if ((live(key)?.v ?? "") !== expected) return 0;
         kv.set(key, { v: next, until: ttl ? clock.now + ttl : null });
         return 1;

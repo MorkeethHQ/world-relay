@@ -117,7 +117,7 @@ export async function POST(req: NextRequest) {
 
   postTaskCreated(task).catch(console.error);
 
-  broadcastEvent("task:created", {
+  await broadcastEvent("task:created", {
     taskId: task.id,
     description: task.description.slice(0, 60),
     location: task.location,

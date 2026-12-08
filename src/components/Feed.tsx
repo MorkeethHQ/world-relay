@@ -514,6 +514,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
   const [claimSuccessTask, setClaimSuccessTask] = useState<Task | null>(null);
   const [claimCodeTask, setClaimCodeTask] = useState<Task | null>(null);
   const [claimCodeInput, setClaimCodeInput] = useState("");
+  const [claimCodeError, setClaimCodeError] = useState<string | null>(null);
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showCreateNudge, setShowCreateNudge] = useState(false);
@@ -1165,7 +1166,9 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         if (err.requiresCode) {
-          setClaimTxError({ message: "Wrong access code. Try again.", taskId: task.id, retry: () => {} });
+          setClaimCodeTask(task);
+          setClaimCodeInput("");
+          setClaimCodeError(claimCode ? "That code did not match. Try again." : null);
           return;
         }
         if (err.required) {
@@ -1177,6 +1180,9 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
         statusToastTimer.current = setTimeout(() => setStatusToast(prev => ({ ...prev, visible: false })), 4000);
         return;
       }
+      setClaimCodeTask(null);
+      setClaimCodeInput("");
+      setClaimCodeError(null);
       hapticSuccess();
       const claimed = await res.json();
       setClaimSuccessTask(claimed.task || task);
@@ -1695,6 +1701,29 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
             <AlertDialogClose asChild>
               <Button fullWidth variant="primary" size="lg">Got it</Button>
             </AlertDialogClose>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={!!claimCodeTask} onOpenChange={(open) => {
+        if (!open) { setClaimCodeTask(null); setClaimCodeInput(""); setClaimCodeError(null); }
+      }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Enter access code</AlertDialogTitle>
+            <AlertDialogDescription>Use the code from the person who posted this favour.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <form className="flex flex-col gap-3 px-6 pb-4" onSubmit={(event) => {
+            event.preventDefault();
+            if (claimCodeTask && claimCodeInput.trim()) void executeClaimTask(claimCodeTask, claimCodeInput.trim());
+          }}>
+            <input aria-label="Access code" autoComplete="off" autoCapitalize="none" value={claimCodeInput}
+              onChange={(event) => setClaimCodeInput(event.target.value)} className="rounded-xl border border-gray-300 p-3" />
+            {claimCodeError && <p role="alert" className="text-sm text-red-600">{claimCodeError}</p>}
+            <Button type="submit" disabled={!claimCodeInput.trim()} variant="primary">Claim favour</Button>
+          </form>
+          <AlertDialogFooter>
+            <AlertDialogClose asChild><Button variant="tertiary">Cancel</Button></AlertDialogClose>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -3066,6 +3095,8 @@ function SubmitProof({
   // paid favours, where the evidence decides whether real money moves.
   // Campaign tasks keep the full screen: their rules differ (no human appeal).
   const quick = task.rewardType === "points" && !isFunded(task) && !task.campaignId;
+  const [proofCode, setProofCode] = useState("");
+  const [proofCodePrompt, setProofCodePrompt] = useState<string | null>(null);
   const [proofNote, setProofNote] = useState(initialNote ?? "");
   const [proofConsent, setProofConsent] = useState(false);
   const [noteRestored, setNoteRestored] = useState<string | null>(null);
@@ -3131,7 +3162,7 @@ function SubmitProof({
   }, [precheckIdentity]);
 
   const handleSubmit = async () => {
-    if (mediaBusy || !proofConsent || images.length === 0 && !proofNote.trim()) return;
+    if (mediaBusy || (proofCodePrompt && !proofCode.trim()) || !proofConsent || images.length === 0 && !proofNote.trim()) return;
     hapticMedium();
     setSubmitting(true);
 
@@ -3143,6 +3174,7 @@ function SubmitProof({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           proofConsent,
+          ...(proofCode.trim() ? { claimCode: proofCode.trim() } : {}),
           taskId: task.id,
           submitter: userId || task.claimant,
           proofImageBase64: proofImages[0] || null,
@@ -3185,6 +3217,11 @@ function SubmitProof({
         // verification-tier requirements, already-claimed). Show them verbatim —
         // a generic "try again" tells users to retry actions that fail forever.
         const err = await res.json().catch(() => ({} as Record<string, unknown>));
+        if (err.requiresCode === true) {
+          setProofCodePrompt(proofCode ? "That code did not match. Try again." : "Enter the access code for this favour.");
+          setSubmitting(false);
+          return;
+        }
         const serverMsg =
           (typeof err.message === "string" && err.message) ||
           (typeof err.error === "string" && err.error) ||
@@ -3441,6 +3478,13 @@ function SubmitProof({
           );
         })()}
 
+        {!result && !submitting && proofCodePrompt && (
+          <label className="flex flex-col gap-2 text-sm text-gray-700">
+            <span role="status">{proofCodePrompt}</span>
+            <input aria-label="Access code" autoComplete="off" autoCapitalize="none" value={proofCode}
+              onChange={(event) => setProofCode(event.target.value)} className="rounded-xl border border-gray-300 p-3" />
+          </label>
+        )}
         {!result && !submitting && <section className="proof-consent-panel" aria-label="Before you send">
           <h2>Before you send</h2>
           <p>Your photo and note will go to FAVOUR for an AI check and, when needed, human review. Submitted proofs can appear in task History. Remove private details and get permission from anyone shown.</p>
@@ -3789,7 +3833,7 @@ function SubmitProof({
           {(() => {
             const needsPhoto = tierRequiresPhoto(task.category);
             const hasContent = images.length > 0 || proofNote.trim().length > 0;
-            const disabled = mediaBusy || !proofConsent || (needsPhoto ? images.length === 0 : !hasContent);
+            const disabled = mediaBusy || !proofConsent || (!!proofCodePrompt && !proofCode.trim()) || (needsPhoto ? images.length === 0 : !hasContent);
             const label = quick
               ? "Submit"
               : needsPhoto
@@ -4448,7 +4492,7 @@ function TaskDetail({
                   const res = await fetch(`/api/tasks/${currentTask.id}/confirm`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ poster: userId, approved: true }),
+                    body: JSON.stringify({ approved: true, proofSubmissionId: currentTask.proofSubmissionId ?? null }),
                   });
                   const data = await res.json();
                   if (data.task) setCurrentTask(data.task);
@@ -4463,7 +4507,7 @@ function TaskDetail({
                   const res = await fetch(`/api/tasks/${currentTask.id}/confirm`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ poster: userId, approved: false }),
+                    body: JSON.stringify({ approved: false, proofSubmissionId: currentTask.proofSubmissionId ?? null }),
                   });
                   const data = await res.json();
                   if (data.task) setCurrentTask(data.task);

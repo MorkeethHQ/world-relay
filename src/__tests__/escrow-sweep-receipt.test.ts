@@ -1,8 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { encodeFunctionData, keccak256 } from "viem";
 
 const chain = vi.hoisted(() => ({
   readContract: vi.fn(),
-  writeContract: vi.fn(),
+  prepareTransactionRequest: vi.fn(),
+  signTransaction: vi.fn(),
+  sendRawTransaction: vi.fn(),
   simulateContract: vi.fn(),
 
   waitForTransactionReceipt: vi.fn(),
@@ -11,9 +14,15 @@ const chain = vi.hoisted(() => ({
   getLogs: vi.fn(),
 }));
 const saved = vi.hoisted(() => new Map<string, string>());
+const history = vi.hoisted(() => new Map<string, Set<string>>());
 vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
     get: async (key: string) => saved.get(key) ?? null,
+    sadd: async (key: string, hash: string) => {
+      if (!history.has(key)) history.set(key, new Set());
+      history.get(key)!.add(hash);
+    },
+    smembers: async (key: string) => [...history.get(key) ?? []],
     eval: async (_: string, [key]: string[], [expected, next]: string[]) => {
       if ((saved.get(key) ?? "") !== expected) return 0;
       saved.set(key, next);
@@ -30,15 +39,19 @@ vi.mock("viem", async (original) => ({
 import { ESCROW_V2_EVENT_REFUNDED, escrowV2Address, escrowV2TaskId, refundExpiredEscrowV2 } from "@/lib/escrow-v2";
 
 const taskId = "local-refund-fixture";
-const hash = `0x${"11".repeat(32)}`;
+const serialized = "0x11" as const;
+const hash = keccak256(serialized);
 
 beforeEach(() => {
   vi.resetAllMocks();
   saved.clear();
+  history.clear();
   vi.stubEnv("ESCROW_V2_ENABLED", "1");
   vi.stubEnv("XMTP_WALLET_KEY", `0x${"12".repeat(32)}`);
   chain.readContract.mockResolvedValue({ status: 1, deadline: BigInt("1") });
-  chain.writeContract.mockResolvedValue(hash);
+  chain.prepareTransactionRequest.mockImplementation(async (request) => request);
+  chain.signTransaction.mockResolvedValue(serialized);
+  chain.sendRawTransaction.mockResolvedValue(hash);
   chain.simulateContract.mockResolvedValue({});
 });
 
@@ -68,7 +81,7 @@ it("recovers a confirmed refund receipt when the preceding sweep missed it", asy
   chain.getLogs.mockResolvedValueOnce([event]);
   chain.getTransactionReceipt.mockResolvedValueOnce({ status: "success", logs: [event] });
   expect(await refundExpiredEscrowV2(taskId, escrowV2Address())).toEqual({ txHash: hash });
-  expect(chain.writeContract).not.toHaveBeenCalled();
+  expect(chain.sendRawTransaction).not.toHaveBeenCalled();
 });
 
 it("uses the saved hash after a wait failure even when the refund event is outside the scan", async () => {
@@ -79,29 +92,30 @@ it("uses the saved hash after a wait failure even when the refund event is outsi
   chain.getTransactionReceipt.mockResolvedValueOnce({ status: "success", logs: [event] });
   expect(await refundExpiredEscrowV2(taskId, escrowV2Address())).toEqual({ txHash: hash });
   expect(chain.getLogs).not.toHaveBeenCalled();
-  expect(chain.writeContract).toHaveBeenCalledTimes(1);
+  expect(chain.sendRawTransaction).toHaveBeenCalledTimes(1);
 });
 
 it("retries once when the exact saved refund is proven reverted", async () => {
   const address = escrowV2Address();
-  const replacement = `0x${"22".repeat(32)}`;
+  const second = "0x22" as const;
+  const replacement = keccak256(second);
   chain.waitForTransactionReceipt.mockResolvedValueOnce({ transactionHash: hash, status: "reverted", logs: [] });
   expect(await refundExpiredEscrowV2(taskId, address)).toBeNull();
   chain.getTransactionReceipt.mockResolvedValue({ transactionHash: hash, status: "reverted", logs: [] });
-  chain.writeContract.mockResolvedValueOnce(replacement);
+  chain.signTransaction.mockResolvedValueOnce(second);
   chain.waitForTransactionReceipt.mockResolvedValueOnce({
     transactionHash: replacement, status: "success",
     logs: [{ address, topics: [ESCROW_V2_EVENT_REFUNDED, escrowV2TaskId(taskId)] }],
   });
   expect(await refundExpiredEscrowV2(taskId, address)).toEqual({ txHash: replacement });
-  expect(chain.writeContract).toHaveBeenCalledTimes(2);
+  expect(chain.sendRawTransaction).toHaveBeenCalledTimes(2);
 });
 
 it("leaves a failed preflight unsent so a later sweep can refund it", async () => {
   const address = escrowV2Address();
   chain.simulateContract.mockRejectedValueOnce(new Error("preflight unavailable"));
   expect(await refundExpiredEscrowV2(taskId, address)).toBeNull();
-  expect(chain.writeContract).not.toHaveBeenCalled();
+  expect(chain.sendRawTransaction).not.toHaveBeenCalled();
   chain.waitForTransactionReceipt.mockResolvedValueOnce({
     transactionHash: hash, status: "success",
     logs: [{ address, topics: [ESCROW_V2_EVENT_REFUNDED, escrowV2TaskId(taskId)] }],
@@ -116,14 +130,15 @@ it("recovers a proven FavourPots revert on the saved contract without paying twi
   const poster = "0x2222222222222222222222222222222222222222";
   const task = { id: taskId, poster, escrowV2Version: 4, escrowV2Address: address } as unknown as import("@/lib/types").Task;
   const id = favourIdFor(poster, taskId);
-  const replacement = `0x${"22".repeat(32)}`;
+  const second = "0x22" as const;
+  const replacement = keccak256(second);
   chain.readContract.mockResolvedValue({ status: 1, deadline: BigInt("1"), amount: BigInt("1000000"), feeBps: 250 });
   chain.simulateContract.mockRejectedValueOnce(new Error("preflight unavailable"));
   expect(await refundExpiredV4(task)).toBeNull();
-  expect(chain.writeContract).not.toHaveBeenCalled();
+  expect(chain.sendRawTransaction).not.toHaveBeenCalled();
   chain.waitForTransactionReceipt.mockResolvedValueOnce({ transactionHash: hash, status: "reverted" });
   expect(await refundExpiredV4(task)).toBeNull();
-  chain.writeContract.mockResolvedValueOnce(replacement);
+  chain.signTransaction.mockResolvedValueOnce(second);
   const receipt = { status: "success", transactionHash: replacement, logs: [{ address, topics: [EVENT_FAVOUR_REFUNDED, id] }] };
   chain.waitForTransactionReceipt.mockResolvedValueOnce(receipt);
   chain.getTransactionReceipt.mockImplementation(async ({ hash: lookup }) => lookup === hash
@@ -131,8 +146,11 @@ it("recovers a proven FavourPots revert on the saved contract without paying twi
     : receipt);
   expect(await refundExpiredV4(task)).toEqual({ txHash: replacement });
   expect(await refundExpiredV4(task)).toEqual({ txHash: replacement });
-  expect(chain.writeContract).toHaveBeenCalledTimes(2);
-  expect(chain.writeContract).toHaveBeenLastCalledWith(expect.objectContaining({ address, args: [id] }));
+  expect(chain.sendRawTransaction).toHaveBeenCalledTimes(2);
+  const { FAVOUR_POTS_ABI } = await import("@/lib/favour-pots-v3");
+  expect(chain.prepareTransactionRequest).toHaveBeenLastCalledWith({
+    to: address, data: encodeFunctionData({ abi: FAVOUR_POTS_ABI, functionName: "refundFavour", args: [id] }),
+  });
 });
 
 
@@ -151,9 +169,11 @@ it.each(["pending", hash])("recovers a legacy refund marker without a receipt (%
 it("keeps retrying after consecutive confirmed reverts", async () => {
   const address = escrowV2Address();
   const id = escrowV2TaskId(taskId);
-  const replacement = `0x${"22".repeat(32)}`;
-  const confirmed = `0x${"33".repeat(32)}`;
-  chain.writeContract.mockResolvedValueOnce(hash).mockResolvedValueOnce(replacement).mockResolvedValueOnce(confirmed);
+  const second = "0x22" as const;
+  const replacement = keccak256(second);
+  const third = "0x33" as const;
+  const confirmed = keccak256(third);
+  chain.signTransaction.mockResolvedValueOnce(serialized).mockResolvedValueOnce(second).mockResolvedValueOnce(third);
   const reverted = (txHash: string) => ({ status: "reverted", transactionHash: txHash, logs: [] });
   chain.waitForTransactionReceipt.mockResolvedValueOnce(reverted(hash)).mockResolvedValueOnce(reverted(replacement))
     .mockResolvedValueOnce({ status: "success", transactionHash: confirmed, logs: [{ address, topics: [ESCROW_V2_EVENT_REFUNDED, id] }] });
@@ -161,4 +181,12 @@ it("keeps retrying after consecutive confirmed reverts", async () => {
   expect(await refundExpiredEscrowV2(taskId, address)).toBeNull();
   expect(await refundExpiredEscrowV2(taskId, address)).toBeNull();
   expect(await refundExpiredEscrowV2(taskId, address)).toEqual({ txHash: confirmed });
+});
+
+it("retains the refund identity if broadcasting is interrupted after the chain accepts it", async () => {
+  const address = escrowV2Address();
+  const id = escrowV2TaskId(taskId);
+  chain.sendRawTransaction.mockRejectedValueOnce(new Error("Broadcast response lost"));
+  await expect(refundExpiredEscrowV2(taskId, address)).rejects.toThrow("Broadcast response lost");
+  expect(saved.get(`escrow-refund:${address.toLowerCase()}:${id.toLowerCase()}`)).toContain(hash);
 });

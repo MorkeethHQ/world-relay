@@ -1,4 +1,4 @@
-import { hasAcceptedProof } from "@/lib/claim-epoch";
+import { decidedFrom, hasAcceptedProof, hasEscrowBinding, hasPaymentApproval } from "@/lib/claim-epoch";
 import { NextRequest, NextResponse } from "next/server";
 import {
   ESCROW_V2_VERSION,
@@ -9,7 +9,6 @@ import {
   EscrowV2Status,
   escrowV2Address,
   escrowV2Enabled,
-  isLegacyEscrowVersion,
   escrowV2MaxUsd,
   escrowV2MaxConcurrent,
   escrowV2TaskId,
@@ -26,9 +25,11 @@ import {
 } from "@/lib/escrow-v2";
 import {
   getTask,
+  lockPaymentClaim,
   markEscrowV2Funded,
   markEscrowV2Settled,
   markEscrowV2Refunded,
+  recordUnmatchedEscrowPayout,
 } from "@/lib/store";
 import { getAuthedAddress, ownerRefusal } from "@/lib/session";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
@@ -38,6 +39,7 @@ import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { trackEvent } from "@/lib/track";
 import type { Task } from "@/lib/types";
+import { isHiddenTask } from "@/lib/task-visibility";
 import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { resolveFundingTarget } from "@/lib/escrow-funding-target";
 import { handleV4, isV4Task, v4State } from "./v4";
@@ -74,11 +76,6 @@ function dark() {
 
 function fundingCheckUnavailable() {
   return NextResponse.json({ error: "Escrow binding could not be confirmed. Try again later." }, { status: 503 });
-}
-
-function hasEscrowBinding(task: Task): boolean {
-  return (isLegacyEscrowVersion(task.escrowV2Version) || task.escrowV2Version === FAVOUR_POTS_VERSION) &&
-    /^0x[0-9a-f]{40}$/i.test(task.escrowV2Address ?? "");
 }
 
 function bindingNeedsReview() {
@@ -135,16 +132,21 @@ export async function GET(req: NextRequest) {
     });
   }
   let task = await getTask(appTaskId);
-  if (task?.escrowTxHash && task.rewardType === "usdc-v2" && !hasEscrowBinding(task)) return bindingNeedsReview();
+  if (task && isHiddenTask(task) && !isParty(req, task.poster, task.claimant, task.welcomeFor)) return dark();
+  const incompleteBinding = task?.rewardType === "usdc-v2" && !!task.escrowTxHash && !hasEscrowBinding(task);
+
   if (!escrowV2Enabled() && (!task || task.rewardType !== "usdc-v2")) return dark();
   if (task) {
     try { task = await resolveFundingTarget(task, "read"); }
     catch { return fundingCheckUnavailable(); }
   }
   if (!escrowV2Enabled() && (!task || !hasEscrowBinding(task))) return dark();
-  if (task && isV4Task(task)) return v4State(req, task);
+  if (incompleteBinding && (!task || !hasEscrowBinding(task))) return bindingNeedsReview();
+  if (task && isV4Task(task)) return v4State(req, task, incompleteBinding);
   const address = task ? pinnedAddress(task) : escrowV2Address();
   const record = await getEscrowV2Record(appTaskId, address);
+  if (incompleteBinding && task && (!record || record.status === EscrowV2Status.None ||
+      record.funder.toLowerCase() !== task.poster.toLowerCase() || record.amount !== usdToUnits(task.bountyUsdc))) return bindingNeedsReview();
   const nowS = BigInt(Math.floor(Date.now() / 1000));
   const isTaskParty = isParty(req, task?.poster, task?.claimant);
   const isRecordParty = !!record && isParty(req, task?.poster, task?.claimant, record.funder, record.recipient);
@@ -191,18 +193,32 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: "invalid json" }, { status: 400 });
   }
-  const { action, taskId, poster, txHash } = body;
+  const { action, taskId, poster } = body;
+  let { txHash } = body;
   if (!action || !taskId) {
     return NextResponse.json({ error: "action and taskId required" }, { status: 400 });
   }
 
   if (!escrowV2Enabled() && action === "prepare-fund") return dark();
   let task = await getTask(taskId);
-  if (task?.escrowTxHash && task.rewardType === "usdc-v2" && !hasEscrowBinding(task)) return bindingNeedsReview();
+  if (task && isHiddenTask(task) && !isParty(req, task.poster, task.claimant, task.welcomeFor)) {
+    const cron = action === "refund-expired" && process.env.CRON_SECRET &&
+      req.headers.get("authorization") === `Bearer ${process.env.CRON_SECRET}`;
+    const review = action === "review-release" && process.env.ADMIN_SECRET && body.secret === process.env.ADMIN_SECRET;
+    if (!cron && !review) return dark();
+  }
   const refundRecovery = action === "prepare-refund" || action === "verify-refunded";
+  const incompleteBinding = task?.rewardType === "usdc-v2" && !!task.escrowTxHash && !hasEscrowBinding(task);
+  if (incompleteBinding && !refundRecovery && action !== "verify-funded") return bindingNeedsReview();
   if (task && (action === "prepare-fund" || action === "verify-funded" || refundRecovery)) {
     try { task = await resolveFundingTarget(task, action === "prepare-fund" ? action : "verify-funded"); }
     catch { return fundingCheckUnavailable(); }
+  }
+  if (incompleteBinding && (!task || !hasEscrowBinding(task))) return bindingNeedsReview();
+  if (incompleteBinding && task) {
+    if (action === "verify-funded" && !txHash) txHash = task.escrowTxHash ?? undefined;
+    task = { ...task, escrowTxHash: null };
+    body.txHash = txHash;
   }
   if (!escrowV2Enabled() && (!task || !hasEscrowBinding(task))) return dark();
   if (task?.rewardType === "usdc-v2" && action !== "prepare-fund" &&
@@ -313,7 +329,7 @@ export async function POST(req: NextRequest) {
       // ends that claim as it books the escrow.
       const updated = await markEscrowV2Funded(taskId, {
         contractAddress: address,
-        version: ESCROW_V2_VERSION,
+        version: task.escrowV2Version ?? ESCROW_V2_VERSION,
         fundTxHash: confirmedTx,
         boundRecipient: record.recipient,
       });
@@ -342,7 +358,8 @@ export async function POST(req: NextRequest) {
       const authErr = ownerRefusal(req, poster, Date.now());
       if (authErr) return NextResponse.json(authErr, { status: 403 });
       const record = await getEscrowV2Record(taskId, pinnedAddress(task));
-      if (!record || record.status !== EscrowV2Status.Funded) {
+      if (!record || record.status !== EscrowV2Status.Funded || record.amount !== usdToUnits(task.bountyUsdc) ||
+          record.funder.toLowerCase() !== task.poster.toLowerCase()) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
       // The contract pays the wallet bound at fund time. Hand over a release
@@ -357,6 +374,8 @@ export async function POST(req: NextRequest) {
           body.proofSubmissionId !== (current.proofSubmissionId ?? null)) {
         return NextResponse.json({ error: "Reload and review the accepted proof before releasing payment." }, { status: 409 });
       }
+      const locked = await lockPaymentClaim(taskId, decidedFrom(current), task);
+      if (!locked) return NextResponse.json({ error: "Reload and review the accepted proof before releasing payment." }, { status: 409 });
       return NextResponse.json({
         payload: buildReleaseTransaction(taskId, pinnedAddress(task)),
         recipient: record.recipient,
@@ -387,11 +406,17 @@ export async function POST(req: NextRequest) {
       if (!confirmedTx) {
         return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet — try again shortly" }, { status: 409 });
       }
-      if (!hasAcceptedProof(task) || !task.claimant || record.recipient.toLowerCase() !== task.claimant.toLowerCase() || record.amount !== usdToUnits(task.bountyUsdc)) {
+      const paidUsdc = Number(record.amount) / 1_000_000;
+      const updated = hasPaymentApproval(task) && task.claimant?.toLowerCase() === record.recipient.toLowerCase() &&
+        record.amount === usdToUnits(task.bountyUsdc)
+        ? await markEscrowV2Settled(task, confirmedTx, paidUsdc)
+        : null;
+      if (!updated) {
+        const latest = await getTask(taskId);
+        if (latest?.settlementTx === confirmedTx) return NextResponse.json({ released: true, already: true });
+        await recordUnmatchedEscrowPayout(task, confirmedTx, record.recipient, paidUsdc);
         return NextResponse.json({ released: false, error: "The chain shows payment. The app could not match it to an accepted proof and needs to reconcile it." }, { status: 409 });
       }
-      const paidUsdc = Number(record.amount) / 1_000_000;
-      const updated = await markEscrowV2Settled(task, confirmedTx, paidUsdc);
       if (updated && task.claimant) {
         // Book the dollars HERE and only here (see reward.ts: hasOnChainEscrow
         // stays false for v2, so the AI proof-pass path cannot double-book).

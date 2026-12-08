@@ -52,7 +52,7 @@ beforeEach(async()=>{
   if(path==='/api/campaigns/drafts')return Response.json({drafts:[]});
   if(path==='/api/welcome')return Response.json({welcome:null});
   if(String(path).startsWith('/api/jury'))return Response.json({cards:[],waiting:0});
-  if(path==='/api/verify-proof'){if(verification.verification?.verdict==='pass')completed.push({taskId:JSON.parse(options.body).taskId,description:'SYNTHETIC completed fixture',points:5,streakBonus:0,at:new Date().toISOString()});return Response.json(verification,{status:verification.error?429:200});}
+  if(path==='/api/verify-proof'){if(verification.verification?.verdict==='pass')completed.push({taskId:JSON.parse(options.body).taskId,description:'SYNTHETIC completed fixture',points:5,streakBonus:0,at:new Date().toISOString()});return Response.json(verification,{status:verification.requiresCode?403:verification.error?429:200});}
   if(path==='/api/escrow-v2')return Response.json({enabled:false},{status:404});
   if(path==='/api/track')return Response.json({ok:true});
   unexpected.push(path);throw Error('Unexpected synthetic request: '+path);
@@ -146,4 +146,25 @@ test('a funded project slot opens the real consent and proof flow for that exact
  await enter(host.querySelector('textarea'),'I tried saving the result. It disappeared after I reloaded the page.');
  await submitProof();
  expect(calls.find(({path})=>path==='/api/verify-proof')?.body).toMatchObject({taskId:paidTask.id,proofConsent:true});
+});
+
+test('the builder opens the paid proof before approving payment',async()=>{
+ paidSlots={plan:{perReviewUsd:2,slots:10,createdAt:''},counts:{open:9,paid:0,taken:0},slots:[{taskId:paidTask.id,state:'reviewed',reviewer:ALICE,proofSubmissionId:'fixture-proof'}],isOwner:true};
+ await act(async()=>root.render(React.createElement(Feed,{key:'paid-slot-builder',userId:ALICE,verificationLevel:'wallet'})));await flush();
+ expect([...host.querySelectorAll('a')].find(link=>link.textContent==='Read the proof')?.getAttribute('href')).toBe('/task/paid_review');
+ expect([...host.querySelectorAll('button')].map(button=>button.textContent)).not.toContain('Approve, pay 2');
+});
+
+test('a proof rejected for missing access code can be sent again with its draft intact',async()=>{
+ await projectProof();
+ verification={error:'Access code required',requiresCode:true};
+ await submitProof();
+ const input=host.querySelector('input[aria-label="Access code"]');
+ expect(input).toBeTruthy();
+ const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+ await act(async()=>{set.call(input,'fixture-code');input.dispatchEvent(new Event('input',{bubbles:true}));});
+ verification={verification:{verdict:'pass',reasoning:'Fixture accepted'},pointsAwarded:5};
+ await click('Submit');
+ const attempts=calls.filter(({path})=>path==='/api/verify-proof');
+ expect(attempts.at(-1).body).toMatchObject({claimCode:'fixture-code',proofNote:attempts[0].body.proofNote});
 });

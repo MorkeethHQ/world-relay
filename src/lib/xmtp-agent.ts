@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { listTasks, createTask, getTask } from "./store";
+import { isPublicTask } from "./task-serializer";
 import type { Task } from "./types";
 import { AGENT_REGISTRY } from "./agents";
 import { rewardAmountLabel, sumRewards } from "./reward";
@@ -140,7 +141,7 @@ async function handleToolCall(
   if (toolName === "check_task") {
     const id = String(toolInput.taskId || "");
     const task = await getTask(id);
-    if (!task) return "Task not found.";
+    if (!task || !isPublicTask(task)) return "Task not found.";
 
     const lines = [
       `"${task.description.slice(0, 60)}"`,
@@ -158,7 +159,7 @@ async function handleToolCall(
 
   if (toolName === "list_tasks") {
     const filter = String(toolInput.filter || "open");
-    const allTasks = await listTasks();
+    const allTasks = (await listTasks()).filter(isPublicTask);
     let filtered = allTasks;
     if (filter === "open") filtered = allTasks.filter(t => t.status === "open");
     if (filter === "funded") filtered = allTasks.filter(t => t.status === "open" && t.escrowTxHash);
@@ -183,7 +184,7 @@ export async function processAgentQuery(
   conversationHistory?: Array<{ role: "user" | "assistant"; content: string }>,
   userId?: string
 ): Promise<string> {
-  const tasks = await listTasks();
+  const tasks = (await listTasks()).filter(isPublicTask);
   const context = buildNetworkContext(tasks);
 
   if (!process.env.ANTHROPIC_API_KEY) {

@@ -90,7 +90,7 @@ export async function DELETE(
     );
   }
 
-  broadcastEvent("task:cancelled", {
+  await broadcastEvent("task:cancelled", {
     taskId: cancelled.id,
     description: cancelled.description.slice(0, 60),
     location: cancelled.location,

@@ -83,7 +83,7 @@ export async function POST(
   await postUserMessage(id, claim, sender, text);
 
   // Check if the message is a command and respond inline
-  const botResponse = await processIncomingMessage(id, sender, text);
+  const botResponse = await processIncomingMessage(id, sender, text, undefined, claim);
   if (botResponse) {
     await addMessage(id, "relay-bot", botResponse, claim);
   }

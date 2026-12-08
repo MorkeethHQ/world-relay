@@ -95,7 +95,7 @@ export type Task = {
   claimId?: string | null;
   // A FavourPots payment the poster started for this claim. While it is set
   // for the current claim, no decline moves the favour to another helper.
-  paymentClaim?: { claimId: string | null; recipient: string; at: number } | null;
+  paymentClaim?: { claimId: string | null; recipient: string; proofSubmissionId?: string; at: number } | null;
   requiresClaim: boolean;
   // Settlement tracking. pendingRelease=true means the proof verified (pass) but
   // the USDC payout has NOT been confirmed on-chain yet — the task is done but not

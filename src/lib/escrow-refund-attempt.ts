@@ -52,6 +52,16 @@ const SAVE_HASH = `
   return 1
 `;
 
-export async function saveRefundHash(address: Hash, id: Hash, reservation: string, hash: Hash): Promise<void> {
-  await getRedis()?.eval(SAVE_HASH, [key(address, id)], [reservation, `${hash}:${Date.now() + REFUND_RETRY_MS}`]);
+const historyKey = (address: Hash, id: Hash) => `${key(address, id)}:hashes`;
+
+export async function refundSubmissionHashes(address: Hash, id: Hash): Promise<Hash[]> {
+  return await getRedis()?.smembers<Hash[]>(historyKey(address, id)) ?? [];
+}
+
+export async function saveRefundHash(address: Hash, id: Hash, reservation: string, hash: Hash): Promise<boolean> {
+  const redis = getRedis();
+  if (!redis) return false;
+  // Retain every identity because an earlier attempt may confirm after a retry reserves the slot.
+  await redis.sadd(historyKey(address, id), hash);
+  return await redis.eval(SAVE_HASH, [key(address, id)], [reservation, `${hash}:${Date.now() + REFUND_RETRY_MS}`]) === 1;
 }

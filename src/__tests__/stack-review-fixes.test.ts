@@ -110,7 +110,7 @@ describe("review 2 and final: the favour page works from the session", () => {
     const confirm = p.slice(p.indexOf("const handleConfirm = async"), p.indexOf("const handleConfirm = async") + 900);
     const mediate = p.slice(p.indexOf("const handleMediation = async"), p.indexOf("const handleMediation = async") + 900);
     expect(confirm).toMatch(/sendWithReauth\(\(\) => fetch\(`\/api\/tasks\/\$\{task\.id\}\/confirm`/);
-    expect(confirm).toContain("body: JSON.stringify({ poster: viewer, approved }),");
+    expect(confirm).toContain("body: JSON.stringify({ approved, proofSubmissionId: task.proofSubmissionId ?? null }),");
     expect(confirm).toContain("}), viewer);");
     expect(mediate).toContain("body: JSON.stringify({ poster: viewer }),");
     expect(mediate).toContain("}), viewer);");

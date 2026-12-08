@@ -88,6 +88,7 @@ export type XmtpThreadInfo = {
   posterAddress: string;
   claimantAddress: string;
   groupId?: string;
+  claim?: ClaimTag;
 };
 
 const threadMap = new Map<string, XmtpThreadInfo>();
@@ -120,6 +121,7 @@ export async function createTaskThread(
     conversationId: `xmtp_${task.id}`,
     posterAddress: task.poster,
     claimantAddress,
+    claim: claimTag(task),
   };
 
   if (client) {
@@ -185,13 +187,7 @@ export async function postToThread(
   if (!(await claimIsCurrent(taskId, claim))) return true;
 
   const thread = await resolveThread(taskId);
-  if (!thread) {
-    return true;
-  }
-
-  const sent = await sendXmtpMessage(thread, message);
-  if (!sent) {
-  }
+  if (thread?.claim === claim && claim !== SHARED) await sendXmtpMessage(thread, message);
   return true;
 }
 
@@ -214,7 +210,7 @@ export async function postUserMessage(
   if (!(await claimIsCurrent(taskId, claim))) return false;
 
   const thread = await resolveThread(taskId);
-  if (!thread) return false;
+  if (!thread || thread.claim !== claim || claim === SHARED) return false;
 
   const prefixed = `[${sender.startsWith("0x") ? `${sender.slice(0, 6)}...${sender.slice(-4)}` : sender}]: ${message}`;
   await sendXmtpMessage(thread, prefixed);
@@ -451,6 +447,10 @@ export async function syncAndProcessMessages(): Promise<{
           continue;
         }
 
+        const thread = await resolveThread(taskId);
+        if (!thread || thread.groupId !== conversation.id || typeof thread.claim !== "string" ||
+            thread.claim === SHARED || !(await claimIsCurrent(taskId, thread.claim))) continue;
+
         // Use sender inbox ID as the sender identifier
         const sender = msg.senderInboxId;
 
@@ -463,7 +463,9 @@ export async function syncAndProcessMessages(): Promise<{
         const response = await processIncomingMessage(
           taskId,
           sender,
-          messageText
+          messageText,
+          undefined,
+          thread.claim,
         );
 
         if (response) {

@@ -67,6 +67,24 @@ Respond with JSON only:
 
 For image-based tasks, do NOT default to pass. Reserve "pass" for proof you actively believe is genuine, and lean toward "flag" or "fail" for anything suspicious. For text-only and opinion or feedback tasks, stay lenient and pass any honest on-topic attempt.`;
 
+export function validConfidence(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+export function parseProofVerdict(text: string): VerificationResult {
+  const parsed = JSON.parse(extractJson(text));
+  if (!parsed || !["pass", "flag", "fail"].includes(parsed.verdict) ||
+      !validConfidence(parsed.confidence) || typeof parsed.reasoning !== "string" || !parsed.reasoning.trim()) {
+    throw new Error("Unreadable proof verdict");
+  }
+  return {
+    verdict: parsed.verdict,
+    reasoning: parsed.reasoning,
+    confidence: parsed.confidence,
+    tip: cleanTip(parsed.tip),
+  };
+}
+
 function extractJson(text: string): string {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fenced) return fenced[1].trim();
@@ -153,13 +171,7 @@ export async function verifyProof(
     response.content[0].type === "text" ? response.content[0].text : "";
 
   try {
-    const parsed = JSON.parse(extractJson(text));
-    return {
-      verdict: parsed.verdict,
-      reasoning: parsed.reasoning,
-      confidence: parsed.confidence,
-      tip: cleanTip(parsed.tip),
-    };
+    return parseProofVerdict(text);
   } catch {
     return {
       verdict: "flag",
@@ -222,14 +234,7 @@ async function callClaude(
 
     const text =
       response.content[0].type === "text" ? response.content[0].text : "";
-    const parsed = JSON.parse(extractJson(text));
-    return {
-      name: "Claude Sonnet 4.6",
-      verdict: parsed.verdict,
-      confidence: parsed.confidence,
-      reasoning: parsed.reasoning,
-      tip: cleanTip(parsed.tip),
-    };
+    return { name: "Claude Sonnet 4.6", ...parseProofVerdict(text) };
   } finally {
     clearTimeout(timeout);
   }
@@ -291,14 +296,7 @@ async function callOpenRouter(
 
     const data = await response.json();
     const text: string = data.choices?.[0]?.message?.content ?? "";
-    const parsed = JSON.parse(extractJson(text));
-    return {
-      name: modelDisplayName,
-      verdict: parsed.verdict,
-      confidence: parsed.confidence,
-      reasoning: parsed.reasoning,
-      tip: cleanTip(parsed.tip),
-    };
+    return { name: modelDisplayName, ...parseProofVerdict(text) };
   } finally {
     clearTimeout(timeout);
   }

@@ -12,7 +12,7 @@ import { sendWithReauth } from "@/lib/reauth";
 // the state of their slot (waiting for funding, funded so the review is open).
 // BUILDER: every slot with its state, ONE button that funds all taken slots in
 // one World App confirm (the sum, the count and the refund date are shown first),
-// and per slot Approve and pay, or Reclaim after the deadline. Every state
+// and a proof link to review before paying, or Reclaim after the deadline. Every state
 // change after signing is verified by the server against the chain through
 // /api/escrow-v2, the route the old board already uses. Nothing books on the
 // app's word.
@@ -43,9 +43,9 @@ async function verifyOnChain(taskId: string, action: "verify-funded" | "verify-r
   return false;
 }
 
-export function PaySlotsScreen({ v, busy, note, onTake, onFund, onRelease, onRefund, onStartReview, signedIn }: {
+export function PaySlotsScreen({ v, busy, note, onTake, onFund, onRefund, onStartReview, signedIn }: {
   v: PayView; busy: Busy; note: string | null;
-  onTake: () => void; onFund: () => void; onRelease: (taskId: string, reviewer: string | null, proofSubmissionId: string | null) => void; onRefund: (taskId: string) => void; onStartReview: (taskId: string) => void; signedIn: boolean;
+  onTake: () => void; onFund: () => void; onRefund: (taskId: string) => void; onStartReview: (taskId: string) => void; signedIn: boolean;
 }) {
   const plan = v.plan;
   if (!plan) return null;
@@ -78,11 +78,6 @@ export function PaySlotsScreen({ v, busy, note, onTake, onFund, onRelease, onRef
               <p className="fv-body text-[12px] fv-num break-all">{s.reviewer ? `${s.reviewer.slice(0, 6)}…${s.reviewer.slice(-4)}` : "Reviewer"} · refund after {shortDate(s.reclaimAfter)}</p>
             </div>
             {s.state === "reviewed" && <Link href={`/task/${encodeURIComponent(s.taskId)}`} className="fv-btn fv-btn-sm">Read the proof</Link>}
-            {s.state === "reviewed" && (
-              <button type="button" className="fv-btn fv-btn-sm fv-btn-ink" disabled={busy !== null} onClick={() => onRelease(s.taskId, s.reviewer ?? null, s.proofSubmissionId ?? null)}>
-                {busy === s.taskId ? "Confirm…" : `Approve, pay ${plan.perReviewUsd}`}
-              </button>
-            )}
             {s.reclaimable && (
               <button type="button" className="fv-btn fv-btn-sm" disabled={busy !== null} onClick={() => onRefund(s.taskId)}>
                 {busy === s.taskId ? "Confirm…" : "Reclaim"}
@@ -169,13 +164,13 @@ export function PaySlots({ projectId, userId, onNeedSignIn, onStartReview }: { p
     setBusy(null);
   };
 
-  const perSlot = (taskId: string, prepare: "prepare-release" | "prepare-refund", verify: "verify-released" | "verify-refunded", key: "released" | "refunded", ok: string, recipient?: string | null, proofSubmissionId?: string | null) => async () => {
+  const onRefund = async (taskId: string) => {
     if (!userId) return onNeedSignIn();
     setBusy(taskId); setNote(null);
-    const r = await sendWithReauth(() => post("/api/escrow-v2", { action: prepare, taskId, poster: userId, ...(recipient ? { recipient, proofSubmissionId } : {}) }), userId).catch(() => null);
+    const r = await sendWithReauth(() => post("/api/escrow-v2", { action: "prepare-refund", taskId, poster: userId }), userId).catch(() => null);
     const b = r ? await r.json().catch(() => null) : null;
     if (!r?.ok) { setNote(typeof b?.error === "string" ? b.error : "Could not prepare."); setBusy(null); return; }
-    await sign(b, () => verifyOnChain(taskId, verify, key, null), ok);
+    await sign(b, () => verifyOnChain(taskId, "verify-refunded", "refunded", null), "Refund confirmed on chain.");
     setBusy(null);
   };
 
@@ -203,7 +198,6 @@ export function PaySlots({ projectId, userId, onNeedSignIn, onStartReview }: { p
   return (
     <PaySlotsScreen v={v} onStartReview={startReview} busy={busy} note={note} signedIn={!!userId}
       onTake={onTake} onFund={onFund}
-      onRelease={(id, reviewer, proofSubmissionId) => perSlot(id, "prepare-release", "verify-released", "released", "Released on chain. The reviewer is paid.", reviewer, proofSubmissionId)()}
-      onRefund={(id) => perSlot(id, "prepare-refund", "verify-refunded", "refunded", "Refund confirmed on chain.")()} />
+      onRefund={onRefund} />
   );
 }

@@ -126,7 +126,7 @@ export async function POST(
     fireWebhook(finalTask).catch(console.error);
   }
 
-  if (finalTask && !isHiddenTask(task) && !isHiddenTask(finalTask)) broadcastEvent("task:verified", {
+  if (finalTask && !isHiddenTask(task) && !isHiddenTask(finalTask)) await broadcastEvent("task:verified", {
     taskId: id,
     description: task.description.slice(0, 60),
     location: task.location,

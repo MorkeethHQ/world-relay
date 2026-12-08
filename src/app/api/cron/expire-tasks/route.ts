@@ -4,19 +4,41 @@ import { getRedis } from "@/lib/redis";
 import { broadcastEvent } from "@/lib/sse";
 import { notifyClaimReminder } from "@/lib/notifications";
 import { refundEscrow } from "@/lib/escrow";
-import { refundExpiredEscrowV2, ESCROW_V2_CONFIRM_GRACE_S, isLegacyEscrowVersion } from "@/lib/escrow-v2";
-import { FAVOUR_POTS_VERSION } from "@/lib/favour-pots";
+import { refundExpiredEscrowV2, ESCROW_V2_CONFIRM_GRACE_S, getEscrowV2Record, usdToUnits } from "@/lib/escrow-v2";
+import { favourIdFor, getFavourRecord, FAVOUR_POTS_VERSION } from "@/lib/favour-pots";
 import { refundExpiredV4 } from "@/app/api/escrow-v2/v4";
 import { addNotification } from "@/lib/notifications-store";
 import { postToThread } from "@/lib/xmtp";
-import { SHARED } from "@/lib/claim-epoch";
+import { resolveFundingTarget } from "@/lib/escrow-funding-target";
+import { USDC_ADDRESS } from "@/lib/contracts";
+import type { Task } from "@/lib/types";
+import { SHARED, hasEscrowBinding } from "@/lib/claim-epoch";
 
 const SEVEN_DAYS = 7 * 24 * 3600_000;
 const FOURTEEN_DAYS = 14 * 24 * 3600_000;
 
+async function refundTarget(task: Task): Promise<Task | null> {
+  if (task.escrowTxHash && hasEscrowBinding(task)) return task;
+
+  const target = await resolveFundingTarget(task, "verify-funded");
+  if (!hasEscrowBinding(target) || !/^0x[0-9a-f]{40}$/i.test(task.poster)) return null;
+
+  const address = target.escrowV2Address as `0x${string}`;
+  if (target.escrowV2Version === FAVOUR_POTS_VERSION) {
+    const record = await getFavourRecord(favourIdFor(task.poster as `0x${string}`, task.id), address);
+    if (!record || record.token.toLowerCase() !== USDC_ADDRESS.toLowerCase() ||
+        record.funder.toLowerCase() !== task.poster.toLowerCase() || record.amount !== usdToUnits(task.bountyUsdc)) return null;
+  } else {
+    const record = await getEscrowV2Record(task.id, address);
+    if (!record || record.funder.toLowerCase() !== task.poster.toLowerCase() ||
+        record.amount !== usdToUnits(task.bountyUsdc)) return null;
+  }
+  return target;
+}
+
 export async function GET(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
-  if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -46,25 +68,23 @@ export async function GET(req: NextRequest) {
     // power here. The intake switch does not disable a bound refund.
     if (
       task.rewardType === "usdc-v2" &&
-      task.escrowTxHash &&
-      /^0x[0-9a-f]{40}$/i.test(task.escrowV2Address ?? "") &&
-      (isLegacyEscrowVersion(task.escrowV2Version) || task.escrowV2Version === FAVOUR_POTS_VERSION) &&
       !task.settlementTx &&
       !task.escrowV2RefundTx &&
       now > new Date(task.deadline).getTime() + ESCROW_V2_CONFIRM_GRACE_S * 1000 + FOURTEEN_DAYS
     ) {
       // Version 4 (FavourPots) tasks refund on their own contract; V2_1 tasks keep the V2_1 call.
-      const swept = await (task.escrowV2Version === FAVOUR_POTS_VERSION
-        ? refundExpiredV4(task)
-        : refundExpiredEscrowV2(
-            task.id,
-            task.escrowV2Address as `0x${string}`
-          )
+      const target = await refundTarget(task).catch((err) => {
+        console.error(`[Cron] escrow binding could not be recovered for task ${task.id}:`, err);
+        return null;
+      });
+      const swept = target && await (target.escrowV2Version === FAVOUR_POTS_VERSION
+        ? refundExpiredV4(target)
+        : refundExpiredEscrowV2(target.id, target.escrowV2Address as `0x${string}`)
       ).catch((err) => {
         console.error(`[Cron] escrow-v2 refund sweep failed for task ${task.id}:`, err);
         return null;
       });
-      if (swept && await markEscrowV2Refunded(task, swept.txHash)) {
+      if (target && swept && await markEscrowV2Refunded(target, swept.txHash)) {
         sweptV2.push(task.id);
         addNotification({
           userId: task.poster,
@@ -125,7 +145,7 @@ export async function GET(req: NextRequest) {
         taskId: task.id,
       }).catch(console.error);
 
-      broadcastEvent("task:expired", {
+      await broadcastEvent("task:expired", {
         taskId: task.id,
         description: task.description.slice(0, 60),
       });
@@ -174,7 +194,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    broadcastEvent("task:expired", {
+    await broadcastEvent("task:expired", {
       taskId: task.id,
       description: task.description.slice(0, 60),
     });

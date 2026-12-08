@@ -5,7 +5,7 @@ import { completedClaimantsKey } from "./completions";
 import { getAgent } from "./agents";
 import { recordFundingReward } from "./proof-of-favour";
 import { CUSTODY_RETIRED } from "./custody";
-import { hasAcceptedProof, boundEscrowOpen, type DecidedProof } from "./claim-epoch";
+import { decidedFrom, hasAcceptedProof, hasPaymentApproval, hasEscrowBinding, boundEscrowOpen, type DecidedProof } from "./claim-epoch";
 export type { Task, TaskStatus, TaskCategory };
 
 const TASK_PREFIX = "task:";
@@ -451,6 +451,8 @@ function endClaim(task: Task): void {
 // the chain by the caller (FAVOUR13 review, finding 3). boundEscrowOpen is in
 // lib/claim-epoch.ts.
 function canPayClaimant(task: Task, claimant: string, boundPayee: string | null | undefined): boolean {
+  if (task.rewardType === "usdc-v2" && (task.escrowV2RefundTx || task.settlementTx ||
+      (task.escrowTxHash && !hasEscrowBinding(task)))) return false;
   return !boundEscrowOpen(task) || sameHolder(claimant, boundPayee);
 }
 
@@ -514,11 +516,11 @@ export async function submitProof(
 // it, they keep it and only the stale verdict is removed, so the screen does not
 // show an old "flagged" against a proof nothing looked at. Money favours are
 // refused: an outage must never reopen or relabel a funded favour.
-export async function releaseUncheckedProof(id: string, submitter: string | null | undefined, wasOpen: boolean): Promise<Task | null> {
+export async function releaseUncheckedProof(id: string, wasOpen: boolean, checked: DecidedProof): Promise<Task | null> {
   return mutateTask(id, (task) => {
     if (task.status !== "claimed") return false;
     if (task.rewardType !== "points" || task.onChainId != null || !!task.escrowTxHash || task.donOnChainId != null || !!task.escrowV2Address) return false;
-    if (!submitter || task.claimant?.toLowerCase() !== submitter.toLowerCase()) return false;
+    if (!sameProof(task, checked)) return false;
     if (wasOpen) {
       endClaim(task);
       return true;
@@ -669,7 +671,10 @@ export async function markEscrowV2Funded(
   const task = await mutateTask(id, (row) => {
     if (row.rewardType !== "usdc-v2") return false;
     // Idempotent: a second verified fund report for the same task changes nothing.
-    if (row.escrowTxHash && row.escrowV2Address) { already = row; return false; }
+    if (row.escrowTxHash && hasEscrowBinding(row)) { already = row; return false; }
+    if (row.escrowV2RefundTx || row.settlementTx) return false;
+    if (row.escrowV2Address && row.escrowV2Address.toLowerCase() !== info.contractAddress.toLowerCase()) return false;
+    if (row.escrowV2Version != null && row.escrowV2Version !== info.version) return false;
     // The escrow is on chain either way, so it is booked (the refund path needs
     // it). If the wallet it pays no longer holds the favour, that claim ends:
     // only the paid wallet may take it again (claimTask).
@@ -688,54 +693,56 @@ export async function markEscrowV2Funded(
   return task ?? already;
 }
 
-// FavourPots: the poster starts paying the helper who holds the favour now.
-// Written only if that helper and claim are still the ones on the row; from
-// then on no decline moves the favour to anyone else (FAVOUR13 review,
-// finding 2). Returns the row the payment must name, or null.
-export async function lockPaymentClaim(id: string, expected: DecidedProof): Promise<Task | null> {
+// Keep the first approval. An issued wallet payload can be signed later.
+export async function lockPaymentClaim(
+  id: string,
+  expected: DecidedProof,
+  funding?: Pick<Task, "escrowV2Address" | "escrowV2Version" | "escrowTxHash" | "bountyUsdc">,
+): Promise<Task | null> {
   return mutateTask(id, (task) => {
     if (task.settlementTx || task.escrowV2RefundTx) return false;
-    if (task.rewardType !== "usdc-v2" || task.escrowV2Version !== 4 || !task.escrowTxHash || !task.escrowV2Address) return false;
-    if (!hasAcceptedProof(task) || !sameProof(task, expected)) return false;
-    task.paymentClaim = { claimId: task.claimId ?? null, recipient: task.claimant!, at: Date.now() };
+    if (task.rewardType !== "usdc-v2" || ![2, 3, 4].includes(task.escrowV2Version ?? 0) || !task.escrowTxHash || !task.escrowV2Address) return false;
+    if (funding && !sameEscrowFunding(task, funding)) return false;
+    if (!expected.proofSubmissionId || !hasAcceptedProof(task) || !sameProof(task, expected)) return false;
+    if (task.paymentClaim) return hasPaymentApproval(task);
+    task.paymentClaim = {
+      claimId: task.claimId ?? null,
+      recipient: task.claimant!,
+      proofSubmissionId: expected.proofSubmissionId,
+      at: Date.now(),
+    };
     return true;
   });
 }
 
-export async function markEscrowV2Settled(
-  task: Task,
-  releaseTxHash: string,
-  paidUsdc: number
-): Promise<Task | null> {
+function sameEscrowFunding(
+  row: Task,
+  funding: Pick<Task, "escrowV2Address" | "escrowV2Version" | "escrowTxHash" | "bountyUsdc">,
+): boolean {
+  return row.escrowV2Address === funding.escrowV2Address && row.escrowV2Version === funding.escrowV2Version &&
+    row.escrowTxHash === funding.escrowTxHash && row.bountyUsdc === funding.bountyUsdc;
+}
+
+export async function markEscrowV2Settled(task: Task, releaseTxHash: string, paidUsdc: number): Promise<Task | null> {
+  const updated = await mutateTask(task.id, (row) => {
+    if (row.rewardType !== "usdc-v2" || row.settlementTx || row.escrowV2RefundTx) return false;
+    if (!sameEscrowFunding(row, task) || !sameProof(row, decidedFrom(task)) || !hasPaymentApproval(row)) return false;
+    row.pendingRelease = false;
+    row.settlementTx = releaseTxHash;
+    row.escrowV2PaidUsdc = paidUsdc;
+    row.completionCount = Math.max(row.completionCount ?? 0, 1);
+    return true;
+  });
+  if (updated) await recordFundingReward(updated).catch(() => {});
+  return updated;
+}
+
+export async function recordUnmatchedEscrowPayout(task: Task, txHash: string, recipient: string, paidUsdc: number): Promise<void> {
   const redis = getRedis();
   if (!redis) throw new Error("Task storage is unavailable");
-  if (!hasAcceptedProof(task) || !task.claimant || !task.escrowV2Address || task.escrowV2Version == null) return null;
-  const changed = await redis.eval(
-    `local raw = redis.call('GET', KEYS[1])
-     if not raw then return 0 end
-     local row = cjson.decode(raw)
-     local function present(v) return v and v ~= cjson.null end
-     if row.rewardType ~= 'usdc-v2' or present(row.settlementTx) or present(row.escrowV2RefundTx) then return 0 end
-     if row.claimant ~= ARGV[1] or row.escrowV2Address ~= ARGV[2] or tostring(row.escrowV2Version) ~= ARGV[3] then return 0 end
-     if row.bountyUsdc ~= tonumber(ARGV[4]) then return 0 end
-     if row.status ~= 'completed' or not present(row.verificationResult) or row.verificationResult.verdict ~= 'pass' then return 0 end
-     if (present(row.claimId) and row.claimId or '') ~= ARGV[7] then return 0 end
-     if (present(row.proofSubmissionId) and row.proofSubmissionId or '') ~= ARGV[8] then return 0 end
-     row.status = 'completed'
-     row.pendingRelease = false
-     row.settlementTx = ARGV[5]
-     row.escrowV2PaidUsdc = tonumber(ARGV[6])
-     row.completionCount = math.max(row.completionCount or 0, 1)
-     redis.call('SET', KEYS[1], cjson.encode(row))
-     return 1`,
-    [`${TASK_PREFIX}${task.id}`],
-    [task.claimant, task.escrowV2Address, String(task.escrowV2Version), String(task.bountyUsdc), releaseTxHash, String(paidUsdc), task.claimId ?? "", task.proofSubmissionId ?? ""]
-  );
-  if (changed !== 1) return null;
-  const updated = await getTask(task.id);
-  if (!updated) return null;
-  await recordFundingReward(updated).catch(() => {});
-  return updated;
+  await redis.set(`escrow:unmatched-payout:${task.id}:${txHash.toLowerCase()}`, {
+    taskId: task.id, txHash, recipient, paidUsdc, contract: task.escrowV2Address, rail: task.escrowV2Version,
+  }, { nx: true });
 }
 
 export async function markEscrowV2Refunded(task: Task, refundTxHash: string): Promise<boolean> {

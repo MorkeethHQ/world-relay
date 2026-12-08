@@ -57,7 +57,7 @@ export async function POST(
       return NextResponse.json({ error: "Failed to submit assertion" }, { status: 500 });
     }
 
-    broadcastEvent("task:verified", {
+    await broadcastEvent("task:verified", {
       taskId: id,
       description: task.description.slice(0, 60),
       status: "disputed",
