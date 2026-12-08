@@ -12,8 +12,13 @@ export function simplePaymentStep(
   viewer: string | null,
 ): SimplePaymentStep | null {
   if (task.rewardType !== "usdc-v2") return null;
-  if (task.settlementTx || task.status === "completed") return "done";
-  if (task.escrowV2RefundTx || task.status === "expired" || task.status === "cancelled" || task.status === "failed") return "done";
+  if (task.settlementTx || task.escrowV2RefundTx) return "done";
+  // A pass marks a paid favour completed while the USDC is still in escrow: the
+  // poster's release moves it. That is not "done" until a payout is recorded
+  // (FAVOUR13 cold review round 1, finding 1). Funded and no payout or refund
+  // means the money is still held, whatever pendingRelease says.
+  const passedAndHeld = task.status === "completed" && !!task.escrowTxHash;
+  if (!passedAndHeld && (task.status === "completed" || task.status === "expired" || task.status === "cancelled" || task.status === "failed")) return "done";
 
   const me = viewer?.toLowerCase() ?? null;
   const poster = task.poster.toLowerCase();
@@ -21,13 +26,13 @@ export function simplePaymentStep(
 
   if (me && me === poster) {
     if (task.status === "claimed" && claimant && !task.escrowTxHash) return "fund";
-    if (task.escrowTxHash && task.pendingRelease) return "pay";
+    if (task.escrowTxHash && (task.pendingRelease || passedAndHeld)) return "pay";
     return "wait";
   }
 
   if (me && claimant && me === claimant) {
     if (!task.escrowTxHash) return "wait";
-    if (task.pendingRelease) return "wait";
+    if (task.pendingRelease || passedAndHeld) return "wait";
     return task.status === "claimed" ? "prove" : "wait";
   }
 

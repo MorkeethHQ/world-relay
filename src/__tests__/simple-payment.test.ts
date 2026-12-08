@@ -46,3 +46,24 @@ describe("simple paid favour path", () => {
     expect(simplePaymentStep(paid({ rewardType: "points" }), RUNNER)).toBeNull();
   });
 });
+
+// FAVOUR13 cold review round 1, finding 1 (8 Dec 2026). A pass writes status
+// "completed" on a funded favour, and the USDC stays in escrow until the poster
+// releases it. The board answered "done" ("Payment settled") and hid the pay
+// button. These rows are the ones the pass path writes, seen through the same
+// public view the app gets.
+import { toApiTask } from "@/lib/task-serializer";
+describe("a passed paid favour is not settled until the payout is recorded", () => {
+  const passed = (o: Partial<Task> = {}) => paid({ status: "completed", claimant: RUNNER, escrowTxHash: "0xfund", escrowV2Address: "0x" + "cd".repeat(20), completionCount: 1, ...o } as Partial<Task>);
+  for (const pendingRelease of [true, false]) {
+    it(`the poster gets the pay step after a pass (pendingRelease ${pendingRelease})`, () => {
+      const row = passed({ pendingRelease });
+      expect(simplePaymentStep(toApiTask(row, POSTER) as unknown as Task, POSTER)).toBe("pay");
+      expect(simplePaymentStep(toApiTask(row, RUNNER) as unknown as Task, RUNNER)).toBe("wait");
+    });
+  }
+  it("done once the payout is recorded, or the escrow refunded", () => {
+    expect(simplePaymentStep(passed({ settlementTx: "0xpay" }), POSTER)).toBe("done");
+    expect(simplePaymentStep(passed({ escrowV2RefundTx: "0xback" }), POSTER)).toBe("done");
+  });
+});
