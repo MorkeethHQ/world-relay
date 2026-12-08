@@ -19,6 +19,7 @@ import { decodeFunctionData } from "viem";
 import { NextRequest } from "next/server";
 
 const chain = vi.hoisted(() => ({
+  readFails: false,
   v2Record: null as null | { status: number; amount?: bigint; recipient?: string; funder?: string; deadline?: bigint },
   favour: null as null | {
     funder: string; deadline: bigint; feeBps: number; status: number; releaser: string; token: string; amount: bigint;
@@ -65,7 +66,7 @@ vi.mock("@/lib/favour-pots", async (importOriginal) => {
     favourPotsAddress: () => process.env.NEXT_PUBLIC_FAVOUR_POTS_ADDRESS ?? actual.favourPotsAddress(),
     currentFeeBps: async () => 250,
     getFavourRecord: vi.fn(async (_id: string, address?: string) =>
-      !chain.existingPotsAddress || chain.existingPotsAddress.toLowerCase() === address?.toLowerCase()
+      chain.readFails ? null : !chain.existingPotsAddress || chain.existingPotsAddress.toLowerCase() === address?.toLowerCase()
         ? chain.favour ?? { status: 0 } : { status: 0 }),
     findPotsEventTx: vi.fn(async () => chain.eventTx),
     verifyPotsReceipt: vi.fn(async () => false),
@@ -162,7 +163,7 @@ beforeEach(() => {
   vi.stubEnv("ADMIN_SECRET", "s3cret-admin");
   tasks.clear();
   fundingIntents.clear();
-  Object.assign(chain, { v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0, existingPotsAddress: null, payout: { recipient: HELPER, net: BigInt("97500"), fee: BigInt("2500") } });
+  Object.assign(chain, { readFails: false, v2Record: null, favour: null, eventTx: null, released: [], withdrawn: 0, existingPotsAddress: null, payout: { recipient: HELPER, net: BigInt("97500"), fee: BigInt("2500") } });
   recordCompletion.mockClear();
 });
 
@@ -485,10 +486,21 @@ it("keeps a refunded FavourPots favour private from a guest", async () => {
   expect(body.record).not.toHaveProperty("amount");
 });
 
-it("fails closed for a guest when the chain read fails on a paid favour", async () => {
+it("fails closed for a guest when the chain read fails, with no receipt booked", async () => {
+  seed({ status: "claimed", claimant: HELPER, escrowTxHash: TX,
+    escrowV2Address: favourPotsAddress(), escrowV2Version: FAVOUR_POTS_VERSION });
+  chain.readFails = true;
+  const body = await (await get("fav-1")).json();
+  expect(body.record).toBeNull();
+  for (const key of ["netToHelper", "feeLine", "feeBps", "address", "favourId"]) expect(body).not.toHaveProperty(key);
+});
+
+it("treats a booked release receipt as settled even when the chain still reads funded", async () => {
   seed({ status: "completed", escrowTxHash: TX, settlementTx: TX, escrowV2PaidUsdc: 0.0975,
     escrowV2Address: favourPotsAddress(), escrowV2Version: FAVOUR_POTS_VERSION });
-  chain.favour = null;
+  chain.favour = funded();
   const body = await (await get("fav-1")).json();
+  expect(body.record.status).toBe(1);
   for (const key of ["netToHelper", "feeLine", "feeBps", "address", "favourId"]) expect(body).not.toHaveProperty(key);
+  expect(body.record).not.toHaveProperty("amount");
 });

@@ -229,10 +229,17 @@ it("still shows a settled amount to every party of the favour", async () => {
   }
 });
 
-it("fails closed for a guest when the chain read fails on a paid favour", async () => {
-  tasks.set("task-1", { ...tasks.get("task-1"), settlementTx: "0x" + "cd".repeat(32) });
+it("fails closed for a guest when the chain read fails, with no receipt booked", async () => {
   chain.record = null;
   const body = await (await GET(getReq("task-1", null))).json();
   expect(body).not.toHaveProperty("address");
   expect(body).not.toHaveProperty("taskId");
+});
+
+it("treats a booked release receipt as settled even when the chain still reads funded", async () => {
+  tasks.set("task-1", { ...tasks.get("task-1"), settlementTx: "0x" + "cd".repeat(32) });
+  const body = await (await GET(getReq("task-1", null))).json();
+  expect(body.record.status).toBe(1);
+  expect(body.record).not.toHaveProperty("amount");
+  expect(body).not.toHaveProperty("address");
 });
