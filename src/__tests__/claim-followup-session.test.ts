@@ -161,3 +161,43 @@ describe("POST /api/tasks/[id]/followup", () => {
     expect(effects.escrow).toBe(1); // substituted effect; no payment was made
   });
 });
+
+// FAVOUR12 round 2, finding 5 (8 Dec 2026). Both routes answered the helper
+// with the stored row: the poster's callbackUrl (and any secret in it) and the
+// claim code. They now answer with the allow list, like every other task route.
+describe("claim and follow-up answer with the public task view", () => {
+  const HOOK = "https://poster.example/hook?secret=TESTDATA";
+  async function privateRow() {
+    const t = await openPointsTask();
+    const stored = (await getTask(t.id))!;
+    stored.callbackUrl = HOOK;
+    stored.claimCode = "TESTCODE";
+    await mem.current!.client.set(`task:${t.id}`, JSON.stringify(stored));
+    return t.id;
+  }
+  it("the claim reply has no callback URL and no claim code", async () => {
+    const id = await privateRow();
+    const res = await claim(id, { claimant: CLAIMANT, claimCode: "TESTCODE" }, CLAIMANT);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.task.isClaimant).toBe(true);
+    expect(JSON.stringify(body)).not.toContain("TESTDATA");
+    expect(JSON.stringify(body)).not.toContain("TESTCODE");
+  });
+  it("the follow-up reply has no callback URL and no claim code", async () => {
+    const id = await privateRow();
+    await claim(id, { claimant: CLAIMANT, claimCode: "TESTCODE" }, CLAIMANT);
+    const stored = (await getTask(id))!;
+    stored.proofImageUrl = "data:image/jpeg;base64,AAAA";
+    stored.proofImages = [stored.proofImageUrl];
+    stored.aiFollowUp = { question: "TEST DATA: which door?", status: "pending", initialConfidence: 0.4 } as any;
+    await mem.current!.client.set(`task:${id}`, JSON.stringify(stored));
+    await addMessage(id, "relay-bot", "AI FOLLOW-UP: which door?");
+    await addMessage(id, CLAIMANT, "the blue one");
+    const res = await followup(id, CLAIMANT);
+    expect(res.status).toBe(200);
+    const text = JSON.stringify(await res.json());
+    expect(text).not.toContain("TESTDATA");
+    expect(text).not.toContain("TESTCODE");
+  });
+});

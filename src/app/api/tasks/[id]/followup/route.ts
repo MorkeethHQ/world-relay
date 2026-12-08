@@ -10,7 +10,8 @@ import { fireWebhook } from "@/lib/webhooks";
 import { releaseEscrow } from "@/lib/escrow";
 import { broadcastEvent } from "@/lib/sse";
 import { recordLatePassHistory } from "@/lib/completions";
-import { ownerRefusal } from "@/lib/session";
+import { ownerRefusal, getAuthedAddress } from "@/lib/session";
+import { toApiTask } from "@/lib/task-serializer";
 
 export async function POST(
   req: NextRequest,
@@ -134,6 +135,7 @@ export async function POST(
   return NextResponse.json({
     taskId: id,
     verification: result,
-    task: finalTask,
+    // The allow list, never the stored row (FAVOUR12 round 2, finding 5).
+    task: finalTask ? toApiTask(finalTask, getAuthedAddress(req, Date.now())) : null,
   });
 }

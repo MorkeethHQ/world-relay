@@ -1,5 +1,6 @@
 import { campaignIntakePaused } from "@/lib/contribution-responses";
-import { ownerRefusal } from "@/lib/session";
+import { ownerRefusal, getAuthedAddress } from "@/lib/session";
+import { toApiTask } from "@/lib/task-serializer";
 import { NextRequest, NextResponse } from "next/server";
 import { claimTask, getTask } from "@/lib/store";
 import { postClaimNotification, postClaimBriefing, syncAndProcessMessages } from "@/lib/xmtp";
@@ -177,5 +178,7 @@ export async function POST(
 
   syncAndProcessMessages().catch(console.error);
 
-  return NextResponse.json({ task: updated });
+  // The allow list, never the stored row: it holds the poster's callbackUrl
+  // and claimCode (FAVOUR12 round 2, finding 5).
+  return NextResponse.json({ task: toApiTask(updated, getAuthedAddress(req, Date.now())) });
 }
