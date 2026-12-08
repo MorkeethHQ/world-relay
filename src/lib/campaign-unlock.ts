@@ -110,11 +110,13 @@ export async function getUnlockProgress(campaignId: string, wallet: string): Pro
 // never writes, never runs a script, and answers the same while payouts are
 // paused. It returns a small derived shape and never the payout record, which
 // holds the signed bytes, the nonce and the sender.
-//   paid     a final settled payout (or an old-worker row marked paid)
-//   waiting  reserved for this helper and in the payout queue; not sent yet
-//   on_hold  counted but stopped: no signer when it ran, a failed send, or an
-//            old row without a new record. Nothing is promised for these.
-export type MyPayoutStatus = "paid" | "waiting" | "on_hold";
+//   paid     a final settled payout, or an old-worker row marked paid
+//   waiting  reserved for this helper, unsigned, and the running payout wallet
+//            is the one it names; not sent yet
+//   pending  signed or broadcast by the running payout wallet; not confirmed
+//   on_hold  everything else: no signer when it ran, a signer change, a failed
+//            send, or an old reserved row. Nothing is promised for these.
+export type MyPayoutStatus = "paid" | "waiting" | "pending" | "on_hold";
 export type MyPayout = {
   campaignId: string;
   campaignName: string;
@@ -123,25 +125,31 @@ export type MyPayout = {
   payTx: string | null;
 };
 
-const WAITING_STATES = new Set(["reserved_unsigned", "signed", "broadcast_unresolved"]);
+function payoutStatus(rec: PayoutRecord | null, old: UnlockState | null, sender: string | null): { status: MyPayoutStatus; payTx: string | null } | null {
+  if (rec?.state === "settled") return { status: "paid", payTx: rec.settledHash ?? null };
+  // The worker stops on an old paid row but leaves its own not_claimed record.
+  if (old?.paid) return { status: "paid", payTx: old.payTx ?? null };
+  if (!rec) return old?.reserved ? { status: "on_hold", payTx: null } : null;
+  const ours = !!sender && rec.terms?.sender === sender;
+  if (rec.state === "reserved_unsigned" && ours) return { status: "waiting", payTx: null };
+  if ((rec.state === "signed" || rec.state === "broadcast_unresolved") && ours && rec.signed?.sender === sender) {
+    return { status: "pending", payTx: null };
+  }
+  return { status: "on_hold", payTx: null };
+}
 
 export async function listMyPayouts(wallet: string): Promise<MyPayout[]> {
   const redis = getRedis();
   if (!redis || !/^0x[0-9a-f]{40}$/i.test(wallet)) return [];
+  const sender = getPayoutClients()?.wallet.account.address.toLowerCase() ?? null;
   const out: MyPayout[] = [];
   for (const campaign of getCampaigns()) {
     if (!campaign.unlock) continue;
     const rec = parseJson<PayoutRecord>(await redis.get(unlockKeys.record(campaign.id, wallet)));
     const old = parseJson<UnlockState>(await redis.get(unlockKeys.state(campaign.id, wallet)));
-    let status: MyPayoutStatus | null = null;
-    let payTx: string | null = null;
-    if (rec?.state === "settled") { status = "paid"; payTx = rec.settledHash ?? null; }
-    else if (rec && WAITING_STATES.has(rec.state)) status = "waiting";
-    else if (rec) status = "on_hold";
-    else if (old?.paid) { status = "paid"; payTx = old.payTx ?? null; }
-    else if (old?.reserved) status = "on_hold";
-    if (!status) continue;
-    out.push({ campaignId: campaign.id, campaignName: campaign.name, amountUsdc: campaign.unlock.unlockAmount, status, payTx });
+    const st = payoutStatus(rec, old, sender);
+    if (!st) continue;
+    out.push({ campaignId: campaign.id, campaignName: campaign.name, amountUsdc: campaign.unlock.unlockAmount, ...st });
   }
   return out;
 }

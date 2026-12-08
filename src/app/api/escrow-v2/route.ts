@@ -149,7 +149,9 @@ export async function GET(req: NextRequest) {
   const isRecordParty = !!record && isParty(req, task?.poster, task?.claimant, record.funder, record.recipient);
   // Once a favour is paid or refunded, a guest or unrelated session sees the
   // status only. The exact amount and the contract slot stay with the parties.
-  const showSettlement = isTaskParty || isRecordParty || !isSettledV2(record?.status);
+  // Fail closed: a failed chain read (record null) or a booked receipt counts as settled.
+  const showSettlement = isTaskParty || isRecordParty ||
+    (!!record && !isSettledV2(record.status) && !task?.settlementTx && !task?.escrowV2RefundTx);
   return NextResponse.json({
     ...(isTaskParty && task?.settlementTx && record?.status === EscrowV2Status.Released && task.escrowV2PaidUsdc != null ? { paidUsdc: task.escrowV2PaidUsdc } : {}),
     ...(showSettlement ? { address, taskId: escrowV2TaskId(appTaskId) } : {}),

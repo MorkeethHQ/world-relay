@@ -228,3 +228,11 @@ it("still shows a settled amount to every party of the favour", async () => {
     expect(body.taskId).toBeTruthy();
   }
 });
+
+it("fails closed for a guest when the chain read fails on a paid favour", async () => {
+  tasks.set("task-1", { ...tasks.get("task-1"), settlementTx: "0x" + "cd".repeat(32) });
+  chain.record = null;
+  const body = await (await GET(getReq("task-1", null))).json();
+  expect(body).not.toHaveProperty("address");
+  expect(body).not.toHaveProperty("taskId");
+});

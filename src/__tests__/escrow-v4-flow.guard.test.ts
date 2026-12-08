@@ -474,3 +474,21 @@ it("shows the poster the settled FavourPots split that a guest cannot see", asyn
   expect(body.netToHelper).toBe("97500");
   expect(body.record.amount).toBe("100000");
 });
+
+it("keeps a refunded FavourPots favour private from a guest", async () => {
+  seed({ status: "expired", escrowTxHash: TX, escrowV2RefundTx: TX,
+    escrowV2Address: favourPotsAddress(), escrowV2Version: FAVOUR_POTS_VERSION });
+  chain.favour = { ...funded(), status: 3 };
+  const body = await (await get("fav-1")).json();
+  expect(body.record.status).toBe(3);
+  for (const key of ["netToHelper", "feeLine", "feeBps", "address", "favourId"]) expect(body).not.toHaveProperty(key);
+  expect(body.record).not.toHaveProperty("amount");
+});
+
+it("fails closed for a guest when the chain read fails on a paid favour", async () => {
+  seed({ status: "completed", escrowTxHash: TX, settlementTx: TX, escrowV2PaidUsdc: 0.0975,
+    escrowV2Address: favourPotsAddress(), escrowV2Version: FAVOUR_POTS_VERSION });
+  chain.favour = null;
+  const body = await (await get("fav-1")).json();
+  for (const key of ["netToHelper", "feeLine", "feeBps", "address", "favourId"]) expect(body).not.toHaveProperty(key);
+});

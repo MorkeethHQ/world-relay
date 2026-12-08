@@ -17,6 +17,12 @@ const fake = {
   srem: async () => { writes.push("srem"); return 1; },
 };
 vi.mock("@/lib/redis", () => ({ getRedis: () => fake }));
+// The running payout wallet. Only its address is read; nothing is signed.
+const running: { sender: string | null } = { sender: null };
+vi.mock("@/lib/escrow", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/escrow")>(),
+  getPayoutClients: () => (running.sender ? { wallet: { account: { address: running.sender } } } : null),
+}));
 
 import { GET } from "@/app/api/me/payouts/route";
 import { HistoryView } from "@/components/fv/HistoryScreen";
@@ -43,6 +49,7 @@ beforeEach(() => {
   process.env.SESSION_SECRET = "test-secret";
   store.clear();
   writes.length = 0;
+  running.sender = SENDER;
 });
 
 describe("a helper sees their own queued payout", () => {
@@ -52,11 +59,11 @@ describe("a helper sees their own queued payout", () => {
     expect(body.payouts).toEqual([{ campaignId: C, campaignName: expect.any(String), amountUsdc: 2, status: "waiting", payTx: null }]);
   });
 
-  it("signed and unresolved sends also read as waiting, never as paid", async () => {
+  it("signed and unresolved sends read as pending, never as paid or unsent", async () => {
     for (const state of ["signed", "broadcast_unresolved"]) {
       rec(BEN, state, { signed: { nonce: 7, raw: RAW, hash: "0x" + "ab".repeat(32), sender: SENDER } });
       const body = await (await get("http://localhost/api/me/payouts", BEN)).json();
-      expect(body.payouts[0].status).toBe("waiting");
+      expect(body.payouts[0].status).toBe("pending");
       const text = JSON.stringify(body);
       for (const secret of [RAW, SENDER, "nonce", "attemptId", "terms", "0x" + "ab".repeat(32)]) expect(text).not.toContain(secret);
     }
@@ -70,6 +77,24 @@ describe("a helper sees their own queued payout", () => {
     store.clear();
     store.set(`unlock:${C}:state:${BEN}`, JSON.stringify({ reserved: true, payTx: null, paid: false }));
     expect((await (await get("http://localhost/api/me/payouts", BEN)).json()).payouts[0].status).toBe("on_hold");
+  });
+
+  it("a signer change or no signer holds a queued or signed payout", async () => {
+    const OTHER = "0x63a5597f9b2e371bebdc447a3d2b88eeb1a89ef0";
+    rec(BEN, "signed", { signed: { nonce: 0, raw: RAW, hash: "0x" + "ab".repeat(32), sender: OTHER } });
+    expect((await (await get("http://localhost/api/me/payouts", BEN)).json()).payouts[0].status).toBe("on_hold");
+    rec(BEN, "reserved_unsigned");
+    running.sender = OTHER;
+    expect((await (await get("http://localhost/api/me/payouts", BEN)).json()).payouts[0].status).toBe("on_hold");
+    running.sender = null;
+    expect((await (await get("http://localhost/api/me/payouts", BEN)).json()).payouts[0].status).toBe("on_hold");
+  });
+
+  it("an old paid row wins over the worker's leftover not_claimed record", async () => {
+    rec(BEN, "not_claimed");
+    store.set(`unlock:${C}:state:${BEN}`, JSON.stringify({ reserved: true, payTx: "0x" + "ef".repeat(32), paid: true }));
+    const body = await (await get("http://localhost/api/me/payouts", BEN)).json();
+    expect(body.payouts[0]).toMatchObject({ status: "paid", payTx: "0x" + "ef".repeat(32) });
   });
 
   it("a settled payout reads as paid with its transaction", async () => {
@@ -114,7 +139,7 @@ describe("nobody else sees it, and nothing is written", () => {
 });
 
 describe("History shows each payout state in plain words", () => {
-  const view = (status: "waiting" | "on_hold" | "paid") => renderToStaticMarkup(
+  const view = (status: "waiting" | "pending" | "on_hold" | "paid") => renderToStaticMarkup(
     <HistoryView mine={[]} stats={{}} signedIn={true} error={null} latest={[]}
       payouts={[{ campaignId: C, campaignName: "TEST DATA campaign", amountUsdc: 2, status, payTx: null }]} />,
   ).replaceAll("<!-- -->", "");
@@ -127,8 +152,14 @@ describe("History shows each payout state in plain words", () => {
   it("on hold: nothing sent and nothing promised", () => {
     const html = view("on_hold");
     expect(html).toContain("$2 USDC on hold");
-    expect(html).toContain("Nothing was sent.");
+    expect(html).toContain("Not paid yet.");
     expect(html).not.toMatch(/on its way|will be paid|soon/i);
+  });
+  it("pending: started, not confirmed, and never called unsent", () => {
+    const html = view("pending");
+    expect(html).toContain("$2 USDC pending");
+    expect(html).toContain("It is not confirmed yet.");
+    expect(html).not.toContain("not been sent");
   });
   it("paid", () => {
     expect(view("paid")).toContain("$2 USDC paid");

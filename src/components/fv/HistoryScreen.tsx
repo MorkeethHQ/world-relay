@@ -16,7 +16,8 @@ type Latest = { id: string; description: string; proofImageUrl: string | null; c
 // promises nothing (rulings of 3 Dec: held rows stay held for now).
 const PAYOUT_COPY: Record<MyPayout["status"], { word: string; line: string }> = {
   waiting: { word: "waiting", line: "Your payout is in the queue. It has not been sent yet." },
-  on_hold: { word: "on hold", line: "Nothing was sent. This payout is held for review." },
+  pending: { word: "pending", line: "Your payout has started. It is not confirmed yet." },
+  on_hold: { word: "on hold", line: "Not paid yet. This payout is held for review." },
   paid: { word: "paid", line: "Sent to your wallet." },
 };
 

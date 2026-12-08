@@ -36,6 +36,7 @@ export async function GET(
   }
 
   const progress = await getUnlockProgress(id, address);
+  // Personal data (paid flag and transaction): never stored by a shared cache.
   return NextResponse.json({
     unlock: progress && {
       threshold: progress.threshold,
@@ -46,5 +47,5 @@ export async function GET(
       payTx: progress.payTx,
       potExhausted: progress.potExhausted,
     },
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }

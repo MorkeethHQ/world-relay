@@ -118,7 +118,9 @@ export async function v4State(req: NextRequest, task: Task) {
   const party = !!me && [task.poster, task.claimant].some((w) => typeof w === "string" && w.toLowerCase() === me);
   // Once a favour is paid or refunded, a guest or unrelated session sees the
   // status only. The fee split, the exact amount and the slot stay with the parties.
-  const settled = rec?.status === FavourStatus.Released || rec?.status === FavourStatus.Refunded;
+  // Fail closed: a failed chain read (rec null) or a booked receipt counts as settled.
+  const settled = !rec || rec.status === FavourStatus.Released || rec.status === FavourStatus.Refunded ||
+    !!task.settlementTx || !!task.escrowV2RefundTx;
   const showSettlement = party || !settled;
   return NextResponse.json({
     rail: FAVOUR_POTS_VERSION,
