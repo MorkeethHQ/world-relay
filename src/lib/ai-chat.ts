@@ -210,10 +210,12 @@ export async function mediateDispute(
   task: Task,
   proofImages: string | string[] | null,
   threadMessages: string
-): Promise<{ approved: boolean; reasoning: string; confidence: number }> {
+): Promise<{ approved: boolean; reasoning: string; confidence: number; unavailable?: true }> {
+  // "unavailable" means the mediation did not run. It is not a decline: the
+  // route applies nothing (FAVOUR13 cold review round 1, finding 10).
   const client = getClient();
   if (!client) {
-    return { approved: false, reasoning: "AI unavailable for dispute resolution", confidence: 0 };
+    return { approved: false, reasoning: "AI unavailable for dispute resolution", confidence: 0, unavailable: true };
   }
 
   try {
@@ -245,6 +247,6 @@ Be thorough but fair. If the proof fundamentally shows the task was done, approv
     return { approved: parsed.approved, reasoning: parsed.reasoning, confidence: parsed.confidence };
   } catch (err) {
     console.error("[AI-Chat] Dispute mediation error:", err);
-    return { approved: false, reasoning: "Dispute mediation failed — defaulting to poster review", confidence: 0 };
+    return { approved: false, reasoning: "Dispute mediation failed — defaulting to poster review", confidence: 0, unavailable: true };
   }
 }

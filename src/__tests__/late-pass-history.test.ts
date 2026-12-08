@@ -181,6 +181,18 @@ describe("a late pass writes the person's History row", () => {
     expect(JSON.parse(kv.get(`task:${id}`)!).status).toBe("expired");
   });
 
+  // FAVOUR13 cold review round 1, finding 10. A mediation that could not run
+  // came back as a decline: the proof was wiped and a failure counted.
+  it("dispute: a mediation outage is not a decline. 503, the proof stays, nothing counted", async () => {
+    const id = await flagged();
+    const before = kv.get(`task:${id}`);
+    model.dispute = { approved: false, reasoning: "Dispute mediation failed", confidence: 0, unavailable: true } as any;
+    const res = await call(dispute, id, { poster: POSTER });
+    expect(res.status).toBe(503);
+    expect(kv.get(`task:${id}`)).toBe(before);
+    expect(rep.recordFailure).not.toHaveBeenCalled();
+  });
+
   it("all three routes call the one helper", () => {
     for (const r of ["followup", "confirm", "dispute"]) {
       expect(readFileSync(`src/app/api/tasks/[id]/${r}/route.ts`, "utf8"), r).toContain("recordLatePassHistory(");

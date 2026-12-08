@@ -63,6 +63,11 @@ export async function POST(
       : null;
 
   const verdict = await mediateDispute(task, proofBase64Array, threadHistory);
+  // The mediation did not run. That is not a decline: nothing is posted,
+  // applied, credited or counted against the helper, and the proof stays.
+  if (verdict.unavailable) {
+    return NextResponse.json({ error: "Mediation is unavailable right now. Nothing was changed. Please try again later.", code: "mediation_unavailable" }, { status: 503 });
+  }
 
   await postDisputeVerdict(id, verdict.approved, verdict.reasoning, task.bountyUsdc, verdict.confidence, task.rewardType);
 
