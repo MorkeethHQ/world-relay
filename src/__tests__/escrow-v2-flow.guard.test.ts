@@ -515,3 +515,31 @@ describe("escrow wallets reach a signed-in party only", () => {
     expect(own.payload).toEqual(anonBody.payload);
   });
 });
+
+// FAVOUR11 cold review, finding 1 (8 Dec 2026). The V2_1 escrow pays the wallet
+// bound at fund time. If the favour later has another claimant, the poster must
+// not be handed a release that pays the first wallet for the second one's work.
+describe("class 9 — release pays only the current claimant", () => {
+  it("prepare-release refuses when the bound recipient is not the current claimant", async () => {
+    seedV2Task({ claimant: ATTACKER, escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
+    chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(2_000_000_000), status: 1 };
+    const res = await escrowPOST(escrowReq({ action: "prepare-release", taskId: "task-1", poster: POSTER }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).not.toHaveProperty("payload");
+  });
+
+  it("prepare-release refuses when nobody holds the favour", async () => {
+    seedV2Task({ claimant: null, status: "open", escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
+    chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(2_000_000_000), status: 1 };
+    const res = await escrowPOST(escrowReq({ action: "prepare-release", taskId: "task-1", poster: POSTER }));
+    expect(res.status).toBe(409);
+  });
+
+  it("prepare-release still builds the release for the bound claimant", async () => {
+    seedV2Task({ escrowTxHash: TX, escrowV2Address: CONTRACT, escrowV2Version: 3 });
+    chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(2_000_000_000), status: 1 };
+    const res = await escrowPOST(escrowReq({ action: "prepare-release", taskId: "task-1", poster: POSTER }));
+    expect(res.status).toBe(200);
+    expect((await res.json()).payload).toBeTruthy();
+  });
+});

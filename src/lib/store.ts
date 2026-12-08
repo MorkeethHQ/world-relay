@@ -471,6 +471,16 @@ export async function completeTask(
     } else {
       task.status = "completed";
     }
+  } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
+    // A funded V2_1 escrow pays only the wallet bound at fund time. Reopening it
+    // let a second helper do the work while the release could pay only the first
+    // (FAVOUR11 cold review, finding 1). The bound claimant keeps it and may try
+    // again; the poster's refund after the deadline is unchanged.
+    task.status = "claimed";
+    task.proofImageUrl = null;
+    task.proofImages = null;
+    task.proofNote = null;
+    task.verificationResult = null;
   } else if (result.verdict === "fail") {
     // Track the failed claimant before clearing
     const redis = getRedis();
@@ -487,6 +497,15 @@ export async function completeTask(
   }
   await persistTask(task);
   return task;
+}
+
+// A usdc-v2 favour funded on a bound-recipient rail (versions 2 and 3, the same
+// set as isLegacyEscrowVersion in escrow-v2.ts, inlined to keep chain code out of
+// the store), and neither released nor refunded.
+function boundEscrowHeld(task: Task): boolean {
+  return task.rewardType === "usdc-v2" && !!task.escrowTxHash && !!task.escrowV2Address &&
+    (task.escrowV2Version === 2 || task.escrowV2Version === 3) &&
+    !task.settlementTx && !task.escrowV2RefundTx && !!task.claimant;
 }
 
 // Settlement state helpers. A funded "pass" is marked settlement-pending until

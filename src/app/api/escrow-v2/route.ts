@@ -340,6 +340,12 @@ export async function POST(req: NextRequest) {
       if (!record || record.status !== EscrowV2Status.Funded) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
+      // The contract pays the wallet bound at fund time. Hand over a release
+      // only when that wallet is the person holding the favour now, so nobody is
+      // paid for another helper's work (FAVOUR11 cold review, finding 1).
+      if (!task.claimant || record.recipient.toLowerCase() !== task.claimant.toLowerCase()) {
+        return NextResponse.json({ error: "The escrow pays a different helper than the one on this favour. Payment needs review." }, { status: 409 });
+      }
       return NextResponse.json({
         payload: buildReleaseTransaction(taskId, pinnedAddress(task)),
         recipient: record.recipient,

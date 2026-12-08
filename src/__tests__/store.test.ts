@@ -267,6 +267,40 @@ describe("completeTask", () => {
     expect(result!.claimant).toBeNull();
     expect(result!.proofImageUrl).toBeNull();
   });
+
+  // FAVOUR11 cold review, finding 1 (8 Dec 2026). A funded V2_1 escrow is bound
+  // to its claimant on-chain. Reopening it on a fail let a second helper do the
+  // work while the release could only pay the first. It stays with the bound
+  // claimant, proof cleared, so they can try again; the poster's refund after the
+  // deadline is unchanged.
+  for (const version of [2, 3]) {
+    it(`keeps the bound claimant on fail for a funded escrow version ${version}`, async () => {
+      const task = await createTask({ poster: "p", description: `bound v${version}`, location: "x", bountyUsdc: 5, deadlineHours: 1 });
+      await claimTask(task.id, "0x244eee7101fee95d5040452d235dea5a5baa786b");
+      const raw = JSON.parse(mockStore.get(`task:${task.id}`)!);
+      Object.assign(raw, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: version });
+      mockStore.set(`task:${task.id}`, JSON.stringify(raw));
+      await submitProof(task.id, "url", "bad proof");
+      const result = await completeTask(task.id, { verdict: "fail", reasoning: "no", confidence: 0.3 });
+      expect(result!.status).toBe("claimed");
+      expect(result!.claimant).toBe("0x244eee7101fee95d5040452d235dea5a5baa786b");
+      expect(result!.proofImageUrl).toBeNull();
+      expect(result!.proofNote).toBeNull();
+      expect(result!.verificationResult).toBeNull();
+    });
+  }
+
+  it("still reopens a FavourPots (version 4) favour on fail: its release pays whoever holds it", async () => {
+    const task = await createTask({ poster: "p", description: "pots", location: "x", bountyUsdc: 5, deadlineHours: 1 });
+    await claimTask(task.id, "0x244eee7101fee95d5040452d235dea5a5baa786b");
+    const raw = JSON.parse(mockStore.get(`task:${task.id}`)!);
+    Object.assign(raw, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: 4 });
+    mockStore.set(`task:${task.id}`, JSON.stringify(raw));
+    await submitProof(task.id, "url", "bad proof");
+    const result = await completeTask(task.id, { verdict: "fail", reasoning: "no", confidence: 0.3 });
+    expect(result!.status).toBe("open");
+    expect(result!.claimant).toBeNull();
+  });
 });
 
 // 2026-10-04. LOCAL DOUBLE: the in-memory Redis above, not the live store.
