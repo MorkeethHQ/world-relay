@@ -206,6 +206,19 @@ describe("a late pass writes the person's History row", () => {
     expect(JSON.parse(before!).aiFollowUp.status).toBe("pending");
   });
 
+  // FAVOUR13 cold review round 2, finding 3. A late pass on a paid FavourPots
+  // favour booked the bounty as earned USDC, and the confirmed release booked
+  // it again. The release is now the only place it is booked.
+  it.each([["follow-up", followup], ["dispute", dispute]] as const)("%s: a late pass on an escrow-v2 favour books no earned USDC before the release", async (name, handler) => {
+    const id = await flagged({ maxCompletions: 1 });
+    const raw = JSON.parse(kv.get(`task:${id}`)!);
+    kv.set(`task:${id}`, JSON.stringify({ ...raw, rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: 4 }));
+    if (name === "follow-up") await setFollowUp(id, "Which city are you in?", 0.7);
+    expect((await call(handler, id, { poster: POSTER })).status).toBe(200);
+    expect(rep.recordCompletion).toHaveBeenCalled();
+    for (const c of rep.recordCompletion.mock.calls as unknown[][]) expect(c[4]).toBe(false);
+  });
+
   it("all three routes call the one helper", () => {
     for (const r of ["followup", "confirm", "dispute"]) {
       expect(readFileSync(`src/app/api/tasks/[id]/${r}/route.ts`, "utf8"), r).toContain("recordLatePassHistory(");

@@ -1,3 +1,4 @@
+import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, resolveFollowUp, setAttestationHash, markSettled, markSettlementPending } from "@/lib/store";
 import { getMessages, scopeToClaim } from "@/lib/messages";
@@ -90,7 +91,10 @@ export async function POST(
 
   if (result.verdict === "pass" && task.claimant) {
     notifyVerified(task.claimant, task.bountyUsdc, task.rewardType).catch(console.error);
-    const followUpIsFunded = task.onChainId !== null || !!task.escrowTxHash;
+    // The CREDIT signal from reward.ts, as verify-proof uses. A FavourPots or V2_1
+    // payout is booked once, when its release is confirmed; booking it here too
+    // counted it twice (FAVOUR13 round 2, finding 3).
+    const followUpIsFunded = isRealMoney(task) && hasOnChainEscrow(task);
     recordCompletion(task.claimant, task.bountyUsdc, result.confidence, undefined, followUpIsFunded).catch(console.error);
     // The person's History row. `task` is the snapshot from before the pass, so it
     // still holds their proof; the store may have reopened and wiped the favour.

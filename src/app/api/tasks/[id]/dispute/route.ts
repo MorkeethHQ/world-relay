@@ -1,3 +1,4 @@
+import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, posterConfirm, setAttestationHash, markSettled, markSettlementPending } from "@/lib/store";
 import { addressMatches, getAuthedAddress } from "@/lib/session";
@@ -82,7 +83,10 @@ export async function POST(
 
   if (verdict.approved && task.claimant) {
     notifyVerified(task.claimant, task.bountyUsdc, task.rewardType).catch(console.error);
-    const disputeIsFunded = task.onChainId !== null || !!task.escrowTxHash;
+    // The CREDIT signal from reward.ts, as verify-proof uses. A FavourPots or V2_1
+    // payout is booked once, when its release is confirmed; booking it here too
+    // counted it twice (FAVOUR13 round 2, finding 3).
+    const disputeIsFunded = isRealMoney(task) && hasOnChainEscrow(task);
     recordCompletion(task.claimant, task.bountyUsdc, verdict.confidence, undefined, disputeIsFunded).catch(console.error);
     // The person's History row, from the snapshot taken before the verdict was applied.
     if (updated) await recordLatePassHistory(task).catch(console.error);
