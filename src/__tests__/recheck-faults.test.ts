@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+const { taskScripts } = await vi.hoisted(async () => await import("./helpers/memory-redis"));
 import type { Task } from "@/lib/types";
 
 // FAULT INJECTION FOR THE RE-CHECK JOB (2026-10-05, finding A of the 01:00 review).
@@ -58,7 +59,13 @@ const h = vi.hoisted(() => {
     expire: async (k: string) => guard("expire", k, () => 1),
     hincrby: async (k: string, f: string, by: number) => guard("hincrby", k, () => { if (!hashes.has(k)) hashes.set(k, new Map()); const m = hashes.get(k)!; m.set(f, (m.get(f) ?? 0) + by); return m.get(f)!; }),
     zincrby: async (k: string) => guard("zincrby", k, () => 1),
-    eval: async (_s: string, keys: string[], args: string[]) => guard("eval", keys[0], () => { if (kv.get(keys[0]) === args[0]) { kv.delete(keys[0]); return 1; } return 0; }),
+    // A task read with its hash is a read, and the task compare-and-set is the
+    // task's write, so the step names below stay "get task:..." and "set task:...".
+    eval: async (_s: string, keys: string[], args: string[]) => {
+      if (_s.includes("redis.sha1hex(v)")) return guard("get", keys[0], () => taskScripts(kv)(_s, keys, args));
+      if (_s.startsWith("-- favour:task-cas")) return guard("set", keys[0], () => taskScripts(kv)(_s, keys, args));
+      return guard("eval", keys[0], () => { if (kv.get(keys[0]) === args[0]) { kv.delete(keys[0]); return 1; } return 0; });
+    },
     pipeline: () => { const ops: string[] = []; return { get: (k: string) => { ops.push(k); }, exec: async () => guard("pipeline", "exec", () => ops.map((k) => kv.get(k) ?? null)) }; },
   };
   return { kv, sets, lists, hashes, state, redis };

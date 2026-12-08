@@ -104,3 +104,23 @@ export function createMemoryRedis() {
   };
   return { client, kv, sets, lists, hashes, zsets, raw: (k: string) => kv.get(k) };
 }
+
+// The two scripts every task write uses (src/lib/redis-snapshot.ts and the
+// store's TASK_CAS), for inline Redis doubles over a Map of strings. Returns
+// undefined for any other script, so a double can fall back to its own.
+export function taskScripts(kv: { get(k: string): string | undefined | null; set(k: string, v: string): unknown }) {
+  return (script: string, keys: string[], args: unknown[]): unknown => {
+    if (script.includes("redis.sha1hex(v)") && script.includes("redis.call('GET', KEYS[1])")) {
+      const v = kv.get(keys[0]);
+      return v == null ? ["", ""] : [v, createHash("sha1").update(v).digest("hex")];
+    }
+    if (script.startsWith("-- favour:task-cas")) {
+      const v = kv.get(keys[0]);
+      if (v == null) return "missing";
+      if (createHash("sha1").update(v).digest("hex") !== String(args[0])) return "changed";
+      kv.set(keys[0], String(args[1]));
+      return "ok";
+    }
+    return undefined;
+  };
+}

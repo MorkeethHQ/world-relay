@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+const { taskScripts } = await vi.hoisted(async () => await import("./helpers/memory-redis"));
 import { createTask, getTask, listTasks, claimTask, submitProof, completeTask, setFollowUp, resolveFollowUp, posterConfirm } from "@/lib/store";
 
 // Mock Redis with an in-memory implementation for tests
@@ -13,6 +14,7 @@ vi.mock("@/lib/redis", () => ({
       return "OK";
     },
     get: async (key: string) => mockStore.get(key) || null,
+    eval: async (s: string, k: string[], a: unknown[]) => taskScripts(mockStore)(s, k, a),
     del: async (key: string) => { mockStore.delete(key); },
     sadd: async (key: string, member: string) => {
       if (!mockSets.has(key)) mockSets.set(key, new Set());

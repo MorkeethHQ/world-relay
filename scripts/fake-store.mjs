@@ -293,6 +293,13 @@ function exec(args) {
         zsets.get(K[2]).set(A[2], (zsets.get(K[2]).get(A[2]) ?? 0) + Number(A[3]));
         return "ok";
       }
+      if (script.startsWith("-- favour:task-cas")) {
+        const raw = kv.get(K[0]);
+        if (raw === undefined) return "missing";
+        if (createHash("sha1").update(raw).digest("hex") !== A[0]) return "changed";
+        kv.set(K[0], A[1]);
+        return "ok";
+      }
       unknown.push("EVAL (a script this double does not know)");
       throw new Error("fake-store: unknown EVAL script");
     }

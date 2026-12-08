@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+const { taskScripts } = await vi.hoisted(async () => await import("./helpers/memory-redis"));
 import { createTask, setOnChainId, seedTask, claimOnChainId, getTask } from "@/lib/store";
 import type { Task } from "@/lib/types";
 
@@ -26,6 +27,7 @@ vi.mock("@/lib/redis", () => ({
       return "OK";
     },
     get: async (key: string) => mockStore.get(key) || null,
+    eval: async (s: string, k: string[], a: unknown[]) => taskScripts(mockStore)(s, k, a),
     del: async (key: string) => { mockStore.delete(key); },
     sadd: async () => {},
     smembers: async () => [],

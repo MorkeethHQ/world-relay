@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+const { taskScripts } = await vi.hoisted(async () => await import("./helpers/memory-redis"));
 import { readFileSync } from "node:fs";
 
 // LOCAL DOUBLES ONLY (2026-10-05). The store is an in-memory stand-in for Redis.
@@ -13,6 +14,7 @@ vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
     set: async (k: string, v: string, o?: { nx?: boolean }) => { if (o?.nx && kv.has(k)) return null; kv.set(k, v); return "OK"; },
     get: async (k: string) => kv.get(k) ?? null,
+    eval: async (s: string, k: string[], a: unknown[]) => taskScripts(kv)(s, k, a),
     del: async (k: string) => { kv.delete(k); return 1; },
     sadd: async (k: string, m: string) => { if (!sets.has(k)) sets.set(k, new Set()); const had = sets.get(k)!.has(m); sets.get(k)!.add(m); return had ? 0 : 1; },
     smembers: async (k: string) => Array.from(sets.get(k) || []),

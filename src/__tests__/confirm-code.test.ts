@@ -261,8 +261,9 @@ describe("the fake store lets a key expire, so waiting can be rehearsed", () => 
     const fresh = await startFake();
     try {
       const dry = await sh("recheck-thrown-proofs.mjs", ["--only", "thrown100"], env(fresh));
-      // The next EVAL is the release of the points lock after the first credit write.
-      await refuseNext(fresh, "EVAL", "");
+      // The next EVAL on the points lock is its release after the first credit
+      // write. (Task rows are also written by EVAL now, so name the key.)
+      await refuseNext(fresh, "EVAL", "lock:pof:");
       const start = Date.now();
       const r = await sh("recheck-thrown-proofs.mjs", ["--only", "thrown100", "--apply", "--confirm", codeOf(dry.out)!], env(fresh));
       expect(r.out).toContain("Applied. passed 1");

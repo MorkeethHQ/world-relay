@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { writeFileSync, mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 // Runs the REAL operator script against LOCAL DOUBLES (2026-10-05): a fake
 // Upstash REST endpoint on 127.0.0.1 that keeps everything in memory, and a
@@ -58,7 +59,21 @@ function exec(args: unknown[]): unknown {
     case "HINCRBY": { if (!hashes.has(key)) hashes.set(key, new Map()); const h = hashes.get(key)!; const n = (h.get(str(rest[0])) ?? 0) + Number(rest[1]); h.set(str(rest[0]), n); return n; }
     case "ZINCRBY": { if (!zsets.has(key)) zsets.set(key, new Map()); const z = zsets.get(key)!; const n = (z.get(str(rest[1])) ?? 0) + Number(rest[0]); z.set(str(rest[1]), n); return n; }
     case "EVAL": {
-      // The one script the credit path runs: release a lock if we still hold it.
+      // A task row read with its hash, and the store's task compare-and-set.
+      const script = String(key);
+      const nKeys = Number(rest[0]);
+      const K = rest.slice(1, 1 + nKeys).map(String);
+      const A = rest.slice(1 + nKeys).map(str);
+      const sha1 = (v: string) => createHash("sha1").update(v).digest("hex");
+      if (script.includes("redis.sha1hex(v)")) { const v = kv.get(K[0]); return v === undefined ? ["", ""] : [v, sha1(v)]; }
+      if (script.startsWith("-- favour:task-cas")) {
+        const v = kv.get(K[0]);
+        if (v === undefined) return "missing";
+        if (sha1(v) !== A[0]) return "changed";
+        kv.set(K[0], A[1]);
+        return "ok";
+      }
+      // The credit path's script: release a lock if we still hold it.
       const [, k, token] = rest as [unknown, string, string];
       if (kv.get(k) === token) { kv.delete(k); return 1; }
       return 0;

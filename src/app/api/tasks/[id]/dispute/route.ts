@@ -66,7 +66,8 @@ export async function POST(
 
   await postDisputeVerdict(id, verdict.approved, verdict.reasoning, task.bountyUsdc, verdict.confidence, task.rewardType);
 
-  const updated = await posterConfirm(id, verdict.approved);
+  // Only onto the proof that was mediated (FAVOUR12 round 3, finding 3).
+  const updated = await posterConfirm(id, verdict.approved, { claimant: task.claimant, proofSubmissionId: task.proofSubmissionId ?? null });
   // The store refused the verdict (the favour changed while the model was
   // mediating). Nothing was applied, so nothing may be credited or released.
   if (!updated) {

@@ -410,7 +410,14 @@ describe("the store cannot confirm what happened to the proof", () => {
       if (k === `task:${taskId}` && ++writes >= nth) throw new Error("TEST DATA: the store did not confirm the write");
       return realSet(k, v, o);
     }) as typeof client.set;
-    return () => { client.set = realSet; };
+    // A task row is written by the store's compare-and-set script, so the
+    // same count covers that write too.
+    const realEval = client.eval;
+    client.eval = (async (script: string, keys: string[], args: unknown[]) => {
+      if (script.startsWith("-- favour:task-cas") && keys[0] === `task:${taskId}` && ++writes >= nth) throw new Error("TEST DATA: the store did not confirm the write");
+      return realEval(script, keys, args);
+    }) as typeof client.eval;
+    return () => { client.set = realSet; client.eval = realEval; };
   }
 
   it("cleanup fails AFTER the proof was saved: 503, proofSaved null, no credit, and no claim either way about where the proof is", async () => {

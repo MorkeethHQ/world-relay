@@ -24,6 +24,49 @@ async function persistTask(task: Task): Promise<void> {
   ]);
 }
 
+// EVERY CHANGE TO A STORED TASK GOES THROUGH HERE (FAVOUR13, 8 Dec 2026).
+// A transition used to read the row, decide, and SET the whole row back. Any
+// write in between (a release, a refund, a claim, a reject) was erased, and a
+// guard checked on the read was no longer true at the write (FAVOUR12 rounds 2
+// and 3, findings 1 to 4). Now the row is read with the hash of its stored
+// bytes, `apply` checks its guards and changes the copy, and the copy is written
+// only if the stored bytes are still the ones read. If they changed, the row is
+// read again and the guards run again on the new row. `apply` must only read
+// from storage; anything it wants written elsewhere goes in `after`, which runs
+// once, after the commit.
+type Applied = boolean | { after: () => Promise<unknown> };
+async function mutateTask(id: string, apply: (task: Task) => Applied | Promise<Applied>): Promise<Task | null> {
+  const redis = getRedis();
+  if (!redis) return null;
+  const key = `${TASK_PREFIX}${id}`;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let snap: { value: Task | null; hash: string };
+    try {
+      snap = await jsonSnapshot<Task>(key);
+    } catch (err) {
+      console.error(`[Store] Redis read failed for task ${id}:`, err);
+      return null;
+    }
+    if (!snap.value) return null;
+    const task = normalizeTask(snap.value);
+    const applied = await apply(task);
+    if (!applied) return null;
+    const done = await redis.eval(TASK_CAS, [key], [snap.hash, JSON.stringify(task)]);
+    if (done === "missing") return null;
+    if (done !== "ok") continue;
+    if (typeof applied === "object") await applied.after();
+    return task;
+  }
+  throw new Error(`Task ${id} kept changing. Nothing was saved.`);
+}
+
+export const TASK_CAS = `-- favour:task-cas
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 'missing' end
+if redis.sha1hex(raw) ~= ARGV[1] then return 'changed' end
+redis.call('SET', KEYS[1], ARGV[2])
+return 'ok'`;
+
 export function welcomeInstancesKey(wallet: string): string {
   return `welcome:instances:${wallet.toLowerCase()}`;
 }
@@ -208,12 +251,17 @@ export async function createTask(input: {
 
 export async function spawnRecurringTask(completedTask: Task): Promise<Task | null> {
   if (!completedTask.recurring) return null;
-  const newCompletedRuns = completedTask.recurring.completedRuns + 1;
-
+  // Only the run count, onto the row as it is now.
+  const counted = await mutateTask(completedTask.id, (task) => {
+    if (!task.recurring) return false;
+    task.recurring.completedRuns += 1;
+    return true;
+  });
+  if (!counted?.recurring) return null;
+  const newCompletedRuns = counted.recurring.completedRuns;
   completedTask.recurring.completedRuns = newCompletedRuns;
-  await persistTask(completedTask);
 
-  if (newCompletedRuns >= completedTask.recurring.totalRuns) return null;
+  if (newCompletedRuns >= counted.recurring.totalRuns) return null;
 
   const next = await createTask({
     poster: completedTask.poster,
@@ -324,15 +372,14 @@ export async function expireOpenTask(task: Task, requireUnclaimed: boolean): Pro
 }
 
 export async function cancelTask(id: string, poster: string): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
-  // Only the poster can cancel
-  if (task.poster !== poster) return null;
-  // Can only cancel open or claimed tasks (not completed/expired/failed/cancelled)
-  if (task.status !== "open" && task.status !== "claimed") return null;
-  task.status = "cancelled";
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => {
+    // Only the poster can cancel
+    if (task.poster !== poster) return false;
+    // Can only cancel open or claimed tasks (not completed/expired/failed/cancelled)
+    if (task.status !== "open" && task.status !== "claimed") return false;
+    task.status = "cancelled";
+    return true;
+  });
 }
 
 export async function claimTask(
@@ -348,17 +395,16 @@ export async function claimTask(
   if (!acquired) return null;
 
   try {
-    const task = await getTask(id);
-    if (!task || task.status !== "open") return null;
-    if (task.poster === claimant) return null;
-    // Reject if this claimant previously failed verification on this task
-    const hasFailed = await redis.sismember(`failed_claimants:${id}`, claimant);
-    if (hasFailed) return null;
-    task.claimant = claimant;
-    task.status = "claimed";
-    task.claimantVerification = verificationLevel ?? null;
-    await persistTask(task);
-    return task;
+    return await mutateTask(id, async (task) => {
+      if (task.status !== "open") return false;
+      if (task.poster === claimant) return false;
+      // Reject if this claimant previously failed verification on this task
+      if (await redis.sismember(`failed_claimants:${id}`, claimant)) return false;
+      task.claimant = claimant;
+      task.status = "claimed";
+      task.claimantVerification = verificationLevel ?? null;
+      return true;
+    });
   } finally {
     await redis.del(lockKey);
   }
@@ -387,30 +433,29 @@ export async function submitProof(
   }
 
   try {
-    const task = await getTask(id);
-    if (!task) return null;
-    if (task.status !== "open" && task.status !== "claimed") return null;
-    // A proof belongs to the person who holds the favour. If someone else claimed
-    // it after the caller read it as open, refuse: on FavourPots the release pays
-    // the stored claimant, so a proof saved under their claim paid them for this
-    // person's work.
-    if (task.status === "claimed" && submitter && !sameHolder(task.claimant, submitter)) return null;
-    if (task.status === "open") {
-      // An open task has no claimant yet. Proof may attach only if the submitter
-      // is claiming it in the same step (verify-proof always passes a submitter;
-      // the XMTP flow requires a prior CLAIM). Without one there is no claimant
-      // to verify or pay, so reject rather than orphan the proof.
-      if (!submitter) return null;
-      task.claimant = submitter;
-      task.status = "claimed";
-      task.claimantVerification = verificationLevel ?? null;
-    }
-    task.proofSubmissionId = crypto.randomUUID();
-    task.proofImageUrl = proofImageUrl;
-    task.proofImages = proofImages && proofImages.length > 0 ? proofImages : proofImageUrl ? [proofImageUrl] : null;
-    task.proofNote = proofNote;
-    await persistTask(task);
-    return task;
+    return await mutateTask(id, (task) => {
+      if (task.status !== "open" && task.status !== "claimed") return false;
+      // A proof belongs to the person who holds the favour. If someone else claimed
+      // it after the caller read it as open, refuse: on FavourPots the release pays
+      // the stored claimant, so a proof saved under their claim paid them for this
+      // person's work.
+      if (task.status === "claimed" && submitter && !sameHolder(task.claimant, submitter)) return false;
+      if (task.status === "open") {
+        // An open task has no claimant yet. Proof may attach only if the submitter
+        // is claiming it in the same step (verify-proof always passes a submitter;
+        // the XMTP flow requires a prior CLAIM). Without one there is no claimant
+        // to verify or pay, so reject rather than orphan the proof.
+        if (!submitter) return false;
+        task.claimant = submitter;
+        task.status = "claimed";
+        task.claimantVerification = verificationLevel ?? null;
+      }
+      task.proofSubmissionId = crypto.randomUUID();
+      task.proofImageUrl = proofImageUrl;
+      task.proofImages = proofImages && proofImages.length > 0 ? proofImages : proofImageUrl ? [proofImageUrl] : null;
+      task.proofNote = proofNote;
+      return true;
+    });
   } finally {
     if (redis) await redis.del(lockKey);
   }
@@ -424,22 +469,22 @@ export async function submitProof(
 // show an old "flagged" against a proof nothing looked at. Money favours are
 // refused: an outage must never reopen or relabel a funded favour.
 export async function releaseUncheckedProof(id: string, submitter: string | null | undefined, wasOpen: boolean): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task || task.status !== "claimed") return null;
-  if (task.rewardType !== "points" || task.onChainId != null || !!task.escrowTxHash || task.donOnChainId != null || !!task.escrowV2Address) return null;
-  if (!submitter || task.claimant?.toLowerCase() !== submitter.toLowerCase()) return null;
-  if (wasOpen) {
-    task.status = "open";
-    task.claimant = null;
-    task.claimantVerification = null;
-    task.proofImageUrl = null;
-    task.proofImages = null;
-    task.proofNote = null;
-  }
-  task.verificationResult = null;
-  task.aiFollowUp = null;
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => {
+    if (task.status !== "claimed") return false;
+    if (task.rewardType !== "points" || task.onChainId != null || !!task.escrowTxHash || task.donOnChainId != null || !!task.escrowV2Address) return false;
+    if (!submitter || task.claimant?.toLowerCase() !== submitter.toLowerCase()) return false;
+    if (wasOpen) {
+      task.status = "open";
+      task.claimant = null;
+      task.claimantVerification = null;
+      task.proofImageUrl = null;
+      task.proofImages = null;
+      task.proofNote = null;
+    }
+    task.verificationResult = null;
+    task.aiFollowUp = null;
+    return true;
+  });
 }
 
 // ONE ESCROW FUNDS ONE PAYOUT (invariant 6), enforced HERE (2026-10-05, finding B
@@ -471,13 +516,27 @@ export async function completeTask(
   // proof, by that person, is still the one on a claimed favour.
   checked?: { claimant: string; proofSubmissionId: string },
 ): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
-  if (checked && (task.status !== "claimed" || !sameHolder(task.claimant, checked.claimant) || task.proofSubmissionId !== checked.proofSubmissionId)) return null;
-  task.verificationResult = result;
-  if (result.verdict === "pass") {
-    task.completionCount = (task.completionCount || 0) + 1;
-    if (!isSinglePayout(task) && task.completionCount < task.maxCompletions) {
+  return mutateTask(id, (task) => {
+    if (checked && (task.status !== "claimed" || !sameHolder(task.claimant, checked.claimant) || task.proofSubmissionId !== checked.proofSubmissionId)) return false;
+    task.verificationResult = result;
+    if (result.verdict === "pass") {
+      task.completionCount = (task.completionCount || 0) + 1;
+      if (!isSinglePayout(task) && task.completionCount < task.maxCompletions) {
+        task.status = "open";
+        task.claimant = null;
+        task.claimantVerification = null;
+        task.proofImageUrl = null;
+        task.proofImages = null;
+        task.proofNote = null;
+        task.verificationResult = null;
+      } else {
+        task.status = "completed";
+      }
+    } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
+      keepBoundClaimant(task);
+    } else if (result.verdict === "fail") {
+      // Track the failed claimant before clearing (written after the commit)
+      const failed = task.claimant;
       task.status = "open";
       task.claimant = null;
       task.claimantVerification = null;
@@ -485,27 +544,10 @@ export async function completeTask(
       task.proofImages = null;
       task.proofNote = null;
       task.verificationResult = null;
-    } else {
-      task.status = "completed";
+      if (failed) return { after: () => getRedis()!.sadd(`failed_claimants:${id}`, failed) };
     }
-  } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
-    keepBoundClaimant(task);
-  } else if (result.verdict === "fail") {
-    // Track the failed claimant before clearing
-    const redis = getRedis();
-    if (redis && task.claimant) {
-      await redis.sadd(`failed_claimants:${id}`, task.claimant);
-    }
-    task.status = "open";
-    task.claimant = null;
-    task.claimantVerification = null;
-    task.proofImageUrl = null;
-    task.proofImages = null;
-    task.proofNote = null;
-    task.verificationResult = null;
-  }
-  await persistTask(task);
-  return task;
+    return true;
+  });
 }
 
 // A funded V2_1 escrow pays only the wallet bound at fund time. Reopening it
@@ -536,20 +578,22 @@ function boundEscrowHeld(task: Task): boolean {
 // This keeps a verified-but-unpaid task from reading as fully paid, and lets the
 // reconciliation cron find and retry it. See src/lib/escrow.ts (releaseEscrow).
 export async function markSettlementPending(id: string): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
-  task.pendingRelease = true;
-  task.settlementTx = null;
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => {
+    // Never over a payout or refund already recorded: that would erase it.
+    if (task.settlementTx || task.escrowV2RefundTx) return false;
+    task.pendingRelease = true;
+    task.settlementTx = null;
+    return true;
+  });
 }
 
 export async function markSettled(id: string, forwardTx: string): Promise<Task | null> {
-  const task = await getTask(id);
+  const task = await mutateTask(id, (row) => {
+    row.pendingRelease = false;
+    row.settlementTx = forwardTx;
+    return true;
+  });
   if (!task) return null;
-  task.pendingRelease = false;
-  task.settlementTx = forwardTx;
-  await persistTask(task);
   // Funder earns points on the CONFIRMED settlement (money actually moved to the
   // runner) — the farm-proof point to reward funding. Idempotent; never on refund.
   await recordFundingReward(task).catch(() => {});
@@ -567,15 +611,17 @@ export async function markEscrowV2Funded(
   id: string,
   info: { contractAddress: string; version: number; fundTxHash: string }
 ): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task || task.rewardType !== "usdc-v2") return null;
-  // Idempotent: a second verified fund report for the same task changes nothing.
-  if (task.escrowTxHash && task.escrowV2Address) return task;
-  task.escrowTxHash = info.fundTxHash;
-  task.escrowV2Address = info.contractAddress;
-  task.escrowV2Version = info.version;
-  await persistTask(task);
-  return task;
+  let already: Task | null = null;
+  const task = await mutateTask(id, (row) => {
+    if (row.rewardType !== "usdc-v2") return false;
+    // Idempotent: a second verified fund report for the same task changes nothing.
+    if (row.escrowTxHash && row.escrowV2Address) { already = row; return false; }
+    row.escrowTxHash = info.fundTxHash;
+    row.escrowV2Address = info.contractAddress;
+    row.escrowV2Version = info.version;
+    return true;
+  });
+  return task ?? already;
 }
 
 export async function markEscrowV2Settled(
@@ -635,73 +681,44 @@ export async function markEscrowV2Refunded(
   return changed === 1;
 }
 
-// Write one field set onto the row as it is NOW, never onto an older copy
-// (FAVOUR12 round 2, finding 4). PATCH used to write back the whole task it read
-// before its auth and agent lookup, so a funding, release or refund recorded in
-// between was erased. Compare-and-set on the hash of the stored bytes, retried.
-export const TASK_CAS = `-- favour:task-cas
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 'missing' end
-if redis.sha1hex(raw) ~= ARGV[1] then return 'changed' end
-redis.call('SET', KEYS[1], ARGV[2])
-return 'ok'`;
-
+// PATCH sets only the agent, onto the row as it is now (FAVOUR12 round 2,
+// finding 4). It used to write back the whole task it read before its auth.
 export async function setTaskAgent(id: string, agent: Task["agent"]): Promise<Task | null> {
-  const redis = getRedis();
-  if (!redis) throw new Error("Task storage is unavailable");
-  const key = `${TASK_PREFIX}${id}`;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const snap = await jsonSnapshot<Task>(key);
-    if (!snap.value) return null;
-    const next = { ...snap.value, agent };
-    const done = await redis.eval(TASK_CAS, [key], [snap.hash, JSON.stringify(next)]);
-    if (done === "ok") return next;
-    if (done === "missing") return null;
-  }
-  throw new Error("The favour kept changing. Agent not saved.");
+  return mutateTask(id, (task) => { task.agent = agent; return true; });
 }
 
 // Links an existing task to a campaign (admin backfill for tasks created before
 // campaign linking existed). Pass null to unlink.
 export async function setTaskCampaign(id: string, campaignId: string | null): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
-  if (campaignId) {
-    task.campaignId = campaignId;
-  } else {
-    delete task.campaignId;
-  }
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => {
+    if (campaignId) {
+      task.campaignId = campaignId;
+    } else {
+      delete task.campaignId;
+    }
+    return true;
+  });
 }
 
 export async function setOnChainId(id: string, onChainId: number, escrowTxHash: string): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
+  if (!(await getTask(id))) return null;
   // Invariant 6: refuse to bind an escrow that already funds another task.
   if (!(await claimOnChainId(onChainId, id))) {
     throw new Error(`escrow ${onChainId} is already bound to another task`);
   }
-  task.onChainId = onChainId;
-  task.escrowTxHash = escrowTxHash;
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => {
+    task.onChainId = onChainId;
+    task.escrowTxHash = escrowTxHash;
+    return true;
+  });
 }
 
 export async function setDonStakeTxHash(id: string, txHash: string): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
-  task.donStakeTxHash = txHash;
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => { task.donStakeTxHash = txHash; return true; });
 }
 
 export async function setAttestationHash(id: string, txHash: string): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
-  task.attestationTxHash = txHash;
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => { task.attestationTxHash = txHash; return true; });
 }
 
 // A LATE PASS (2026-10-04): a flagged proof accepted after the first check, by a
@@ -718,20 +735,19 @@ export async function setAttestationHash(id: string, txHash: string): Promise<Ta
 // unchanged. A money favour never reaches the reopen branch: isSinglePayout
 // refuses it here, by rule and no longer by the coincidence that every funded
 // favour happens to be single-reply.
-async function settleLatePass(task: Task): Promise<void> {
+function settleLatePass(task: Task): (() => Promise<unknown>) | null {
   const max = Math.max(1, task.maxCompletions ?? 1);
   if (isSinglePayout(task)) {
     task.status = "completed";
-    return;
+    return null;
   }
   task.completionCount = (task.completionCount || 0) + 1;
-  const redis = getRedis();
-  if (redis && task.claimant) {
-    await redis.sadd(completedClaimantsKey(task.id), task.claimant.toLowerCase());
-  }
+  // This person's slot in the completer set, written after the commit.
+  const completer = task.claimant?.toLowerCase() ?? null;
+  const after = completer ? () => getRedis()!.sadd(completedClaimantsKey(task.id), completer) : null;
   if (task.completionCount >= max) {
     task.status = "completed";
-    return;
+    return after;
   }
   task.status = "open";
   task.claimant = null;
@@ -741,69 +757,83 @@ async function settleLatePass(task: Task): Promise<void> {
   task.proofNote = null;
   task.verificationResult = null;
   task.aiFollowUp = null;
+  return after;
 }
 
-export async function posterConfirm(id: string, approved: boolean): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task || task.companyCampaignId || task.verificationResult?.verdict !== "flag") return null;
+// `decided` is the proof the caller looked at (its holder and proof id). When
+// given, the decision applies only if that proof is still the one on the row:
+// a reject and a new claim in between must not hand this decision to the next
+// helper (FAVOUR12 round 3, finding 3).
+export type DecidedProof = { claimant: string | null; proofSubmissionId: string | null };
+function sameProof(task: Task, decided?: DecidedProof): boolean {
+  if (!decided) return true;
+  return sameHolder(task.claimant, decided.claimant) && (task.proofSubmissionId ?? null) === (decided.proofSubmissionId ?? null);
+}
 
-  // A flag can be decided once (2026-10-05). A single-reply favour keeps its
-  // "flag" verdict after an approval, so a second approval used to pass the check
-  // above and credit the person again. A flagged proof is always on a claimed task.
-  if (task.status !== "claimed") return null;
+export async function posterConfirm(id: string, approved: boolean, decided?: DecidedProof): Promise<Task | null> {
+  return mutateTask(id, (task) => {
+    if (task.companyCampaignId || task.verificationResult?.verdict !== "flag") return false;
 
-  if (approved) {
-    await settleLatePass(task);
-  } else if (boundEscrowHeld(task)) {
-    keepBoundClaimant(task);
-  } else {
-    task.status = "open";
-    task.claimant = null;
-    task.claimantVerification = null;
-    task.proofImageUrl = null;
-    task.proofImages = null;
-    task.proofNote = null;
-    task.verificationResult = null;
-  }
-  task.aiFollowUp = null;
-  await persistTask(task);
-  return task;
+    // A flag can be decided once (2026-10-05). A single-reply favour keeps its
+    // "flag" verdict after an approval, so a second approval used to pass the check
+    // above and credit the person again. A flagged proof is always on a claimed task.
+    if (task.status !== "claimed") return false;
+    if (!sameProof(task, decided)) return false;
+
+    let after: (() => Promise<unknown>) | null = null;
+    if (approved) {
+      after = settleLatePass(task);
+    } else if (boundEscrowHeld(task)) {
+      keepBoundClaimant(task);
+    } else {
+      task.status = "open";
+      task.claimant = null;
+      task.claimantVerification = null;
+      task.proofImageUrl = null;
+      task.proofImages = null;
+      task.proofNote = null;
+      task.verificationResult = null;
+    }
+    task.aiFollowUp = null;
+    return after ? { after } : true;
+  });
 }
 
 export async function setFollowUp(id: string, question: string, confidence: number): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
-  task.aiFollowUp = { question, status: "pending", initialConfidence: confidence };
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => {
+    task.aiFollowUp = { question, status: "pending", initialConfidence: confidence };
+    return true;
+  });
 }
 
 export async function resolveFollowUp(
   id: string,
-  result: { verdict: "pass" | "flag" | "fail"; reasoning: string; confidence: number }
+  result: { verdict: "pass" | "flag" | "fail"; reasoning: string; confidence: number },
+  decided?: DecidedProof,
 ): Promise<Task | null> {
-  const task = await getTask(id);
-  if (!task) return null;
-  // A follow-up verdict applies only to a favour that is still claimed (2026-10-05).
-  // The expiry cron and a cancel change the status and leave the follow-up pending.
-  // Without this check a late answer turned an expired or cancelled favour into
-  // "completed" (or reopened it), and the route then credited the person and tried
-  // to release an escrow the cron may already have refunded.
-  if (task.status !== "claimed") return null;
-  task.aiFollowUp = task.aiFollowUp ? { ...task.aiFollowUp, status: "resolved" } : null;
-  task.verificationResult = result;
-  if (result.verdict === "pass") {
-    await settleLatePass(task);
-  } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
-    keepBoundClaimant(task);
-  } else if (result.verdict === "fail") {
-    task.status = "open";
-    task.claimant = null;
-    task.claimantVerification = null;
-    task.proofImageUrl = null;
-    task.proofImages = null;
-    task.proofNote = null;
-  }
-  await persistTask(task);
-  return task;
+  return mutateTask(id, (task) => {
+    // A follow-up verdict applies only to a favour that is still claimed (2026-10-05).
+    // The expiry cron and a cancel change the status and leave the follow-up pending.
+    // Without this check a late answer turned an expired or cancelled favour into
+    // "completed" (or reopened it), and the route then credited the person and tried
+    // to release an escrow the cron may already have refunded.
+    if (task.status !== "claimed") return false;
+    if (!sameProof(task, decided)) return false;
+    task.aiFollowUp = task.aiFollowUp ? { ...task.aiFollowUp, status: "resolved" } : null;
+    task.verificationResult = result;
+    let after: (() => Promise<unknown>) | null = null;
+    if (result.verdict === "pass") {
+      after = settleLatePass(task);
+    } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
+      keepBoundClaimant(task);
+    } else if (result.verdict === "fail") {
+      task.status = "open";
+      task.claimant = null;
+      task.claimantVerification = null;
+      task.proofImageUrl = null;
+      task.proofImages = null;
+      task.proofNote = null;
+    }
+    return after ? { after } : true;
+  });
 }

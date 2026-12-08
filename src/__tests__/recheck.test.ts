@@ -1,5 +1,6 @@
 vi.mock("@/lib/proof-consent", () => ({ recordProofConsent: async () => true }));
 import { describe, it, expect, beforeEach, vi } from "vitest";
+const { taskScripts } = await vi.hoisted(async () => await import("./helpers/memory-redis"));
 import { readFileSync } from "node:fs";
 import type { Task } from "@/lib/types";
 
@@ -27,7 +28,7 @@ vi.mock("@/lib/redis", () => ({
     expire: async () => 1,
     hincrby: async () => 1,
     zincrby: async () => 1,
-    eval: async (_s: string, keys: string[], args: string[]) => { if (kv.get(keys[0]) === args[0]) { kv.delete(keys[0]); return 1; } return 0; },
+    eval: async (_s: string, keys: string[], args: string[]) => { const t = taskScripts(kv)(_s, keys, args); if (t !== undefined) return t; if (kv.get(keys[0]) === args[0]) { kv.delete(keys[0]); return 1; } return 0; },
     pipeline: () => { const ops: Array<() => unknown> = []; return { get: (k: string) => { ops.push(() => kv.get(k) ?? null); }, exec: async () => ops.map((op) => op()) }; },
   }),
 }));

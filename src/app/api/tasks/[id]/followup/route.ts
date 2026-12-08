@@ -73,7 +73,8 @@ export async function POST(
     }
   );
 
-  const updated = await resolveFollowUp(id, result);
+  // Only onto the proof that was evaluated (FAVOUR12 round 3, finding 3).
+  const updated = await resolveFollowUp(id, result, { claimant: task.claimant, proofSubmissionId: task.proofSubmissionId ?? null });
   // The store refused the verdict (the favour changed while the model was
   // thinking). Nothing was applied, so nothing may be credited or released.
   if (!updated) {
