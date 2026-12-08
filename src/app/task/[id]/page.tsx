@@ -998,10 +998,11 @@ type EscrowV2ChainState = {
   feeBps?: number;
   paidUsdc?: number;
   netToHelper?: string; // USDC units, 6 decimals
+  // Parties only: the wallets. Paid or refunded favours also hide the amount from others.
   record: {
-    funder: string;
-    recipient: string;
-    amount: string;
+    funder?: string;
+    recipient?: string;
+    amount?: string;
     deadline: string;
     status: number; // 0 None, 1 Funded, 2 Released, 3 Refunded
     refundable: boolean;
