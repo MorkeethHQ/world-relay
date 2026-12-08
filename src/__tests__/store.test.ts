@@ -508,3 +508,40 @@ describe("a bound funded favour stays with its helper on every decline", () => {
     expect(t!.claimant).toBeNull();
   });
 });
+
+// FAVOUR12 round 2, finding 1 (8 Dec 2026). claimTask and submitProof took
+// different locks and each wrote the whole row. A claim landing after
+// verify-proof read the favour as open let the proof be saved under the new
+// claim, and FavourPots pays the stored claimant.
+describe("a proof is saved only for the person who holds the favour", () => {
+  const ANA = "0x" + "a1".repeat(20);
+  const BEN = "0x" + "b2".repeat(20);
+  it("refuses a proof from someone who does not hold the claim", async () => {
+    const t = await createTask({ poster: "p", description: "race", location: "x", bountyUsdc: 5, deadlineHours: 1 });
+    await claimTask(t.id, BEN);
+    expect(await submitProof(t.id, "url", "ana's work", null, ANA)).toBeNull();
+    const row = await getTask(t.id);
+    expect(row!.claimant).toBe(BEN);
+    expect(row!.proofNote).toBeNull();
+  });
+  it("still takes a proof from the holder, whatever the address case", async () => {
+    const t = await createTask({ poster: "p", description: "case", location: "x", bountyUsdc: 5, deadlineHours: 1 });
+    await claimTask(t.id, ANA);
+    expect(await submitProof(t.id, "url", "mine", null, ANA.toUpperCase().replace("0X", "0x"))).not.toBeNull();
+  });
+  it("waits on the claim lock: no proof is written while a claim is in flight", async () => {
+    const t = await createTask({ poster: "p", description: "lock", location: "x", bountyUsdc: 5, deadlineHours: 1 });
+    mockStore.set(`lock:claim:${t.id}`, "1");
+    expect(await submitProof(t.id, "url", "note", null, ANA)).toBeNull();
+    expect((await getTask(t.id))!.status).toBe("open");
+  });
+  it("applies a verdict only to the proof that was checked", async () => {
+    const t = await createTask({ poster: "p", description: "verdict", location: "x", bountyUsdc: 5, deadlineHours: 1 });
+    const saved = await submitProof(t.id, "url", "note", null, ANA);
+    const pass = { verdict: "pass" as const, reasoning: "ok", confidence: 0.9 };
+    expect(await completeTask(t.id, pass, { claimant: BEN, proofSubmissionId: saved!.proofSubmissionId! })).toBeNull();
+    expect(await completeTask(t.id, pass, { claimant: ANA, proofSubmissionId: "another-proof" })).toBeNull();
+    expect((await getTask(t.id))!.status).toBe("claimed");
+    expect((await completeTask(t.id, pass, { claimant: ANA, proofSubmissionId: saved!.proofSubmissionId! }))!.status).toBe("completed");
+  });
+});

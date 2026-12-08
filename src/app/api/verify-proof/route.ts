@@ -45,6 +45,12 @@ import type { Task } from "@/lib/types";
 // src/lib/check-unavailable.ts, shared with the screen.
 // true: read back still held, with a proof on it. false: read back open with
 // no proof. Anything else, a failed or empty cleanup included: not confirmed.
+// The favour changed between the proof and its verdict. Nothing was applied,
+// so nothing may be credited or released.
+function verdictNotApplied() {
+  return NextResponse.json({ error: "This favour changed while your proof was being checked. Nothing was applied.", code: "verdict_not_applied" }, { status: 409 });
+}
+
 function proofSavedAfterRelease(released: Task | null, wasOpen: boolean): ProofSaved {
   if (!released) return null;
   const hasProof = !!released.proofNote || !!released.proofImageUrl;
@@ -383,6 +389,16 @@ export async function POST(req: NextRequest) {
     submitter,
     claimantLevel === "orb" || claimantLevel === "device" || claimantLevel === "wallet" ? claimantLevel : null
   );
+  // The store refused the proof: someone else holds the favour now, or another
+  // write held it. Nothing was saved, so nothing is checked, credited or paid
+  // (FAVOUR12 round 2, finding 1).
+  if (!savedProof) {
+    return NextResponse.json({ error: "Someone else is already working on this", code: "proof_not_saved" }, { status: 409 });
+  }
+  // The verdict below applies only to this proof, by this person.
+  const checked = submitter && savedProof.proofSubmissionId
+    ? { claimant: submitter, proofSubmissionId: savedProof.proofSubmissionId }
+    : undefined;
   trackEvent("proof_submitted", { taskId, submitter: submitter || "", hasImages: proofImageUrls.length > 0, bounty: task.bountyUsdc }).catch(() => {});
   // loop_start counts a favour STARTED, once. /claim already fired it for a
   // task that arrives here as `claimed` (and a failed-proof retry arrives as
@@ -522,7 +538,7 @@ export async function POST(req: NextRequest) {
   const isFollowUpCandidate = result.verdict === "flag" && result.confidence >= 0.6 && result.confidence <= 0.85;
 
   if (isFollowUpCandidate && useRealVerification) {
-    if (!companyCompletionCommitted) await completeTask(taskId, result);
+    if (!companyCompletionCommitted && !(await completeTask(taskId, result, checked))) return verdictNotApplied();
 
     const followUpQ = await generateFollowUpQuestion(task, proofImages[0], {
       reasoning: result.reasoning,
@@ -546,7 +562,7 @@ export async function POST(req: NextRequest) {
       }).catch(console.error);
     }
   } else {
-    if (!companyCompletionCommitted) await completeTask(taskId, result);
+    if (!companyCompletionCommitted && !(await completeTask(taskId, result, checked))) return verdictNotApplied();
     trackEvent("verification_result", { taskId, verdict: result.verdict, confidence: result.confidence, bounty: task.bountyUsdc }).catch(() => {});
     if (result.verdict === "pass" && task.claimant) {
       trackEvent("loop_complete", { taskId, submitter: task.claimant }).catch(() => {});

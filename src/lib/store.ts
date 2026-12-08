@@ -363,6 +363,10 @@ export async function claimTask(
   }
 }
 
+function sameHolder(a: string | null | undefined, b: string | null | undefined): boolean {
+  return !!a && !!b && a.toLowerCase() === b.toLowerCase();
+}
+
 export async function submitProof(
   id: string,
   proofImageUrl: string | null,
@@ -372,7 +376,10 @@ export async function submitProof(
   verificationLevel?: "orb" | "device" | "wallet" | null
 ): Promise<Task | null> {
   const redis = getRedis();
-  const lockKey = `lock:proof:${id}`;
+  // The same lock as claimTask (FAVOUR12 round 2, finding 1). Each writes the
+  // whole row, so with two locks a claim could land between the read and the
+  // write here, and a proof was stored under someone else's claim.
+  const lockKey = `lock:claim:${id}`;
   if (redis) {
     const acquired = await redis.set(lockKey, "1", { nx: true, px: 30000 });
     if (!acquired) return null;
@@ -382,6 +389,11 @@ export async function submitProof(
     const task = await getTask(id);
     if (!task) return null;
     if (task.status !== "open" && task.status !== "claimed") return null;
+    // A proof belongs to the person who holds the favour. If someone else claimed
+    // it after the caller read it as open, refuse: on FavourPots the release pays
+    // the stored claimant, so a proof saved under their claim paid them for this
+    // person's work.
+    if (task.status === "claimed" && submitter && !sameHolder(task.claimant, submitter)) return null;
     if (task.status === "open") {
       // An open task has no claimant yet. Proof may attach only if the submitter
       // is claiming it in the same step (verify-proof always passes a submitter;
@@ -453,10 +465,14 @@ export function isSinglePayout(
 
 export async function completeTask(
   id: string,
-  result: { verdict: "pass" | "flag" | "fail"; reasoning: string; confidence: number }
+  result: { verdict: "pass" | "flag" | "fail"; reasoning: string; confidence: number },
+  // verify-proof passes the proof it checked. The verdict applies only if that
+  // proof, by that person, is still the one on a claimed favour.
+  checked?: { claimant: string; proofSubmissionId: string },
 ): Promise<Task | null> {
   const task = await getTask(id);
   if (!task) return null;
+  if (checked && (task.status !== "claimed" || !sameHolder(task.claimant, checked.claimant) || task.proofSubmissionId !== checked.proofSubmissionId)) return null;
   task.verificationResult = result;
   if (result.verdict === "pass") {
     task.completionCount = (task.completionCount || 0) + 1;
