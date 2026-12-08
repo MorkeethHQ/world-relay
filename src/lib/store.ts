@@ -472,15 +472,7 @@ export async function completeTask(
       task.status = "completed";
     }
   } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
-    // A funded V2_1 escrow pays only the wallet bound at fund time. Reopening it
-    // let a second helper do the work while the release could pay only the first
-    // (FAVOUR11 cold review, finding 1). The bound claimant keeps it and may try
-    // again; the poster's refund after the deadline is unchanged.
-    task.status = "claimed";
-    task.proofImageUrl = null;
-    task.proofImages = null;
-    task.proofNote = null;
-    task.verificationResult = null;
+    keepBoundClaimant(task);
   } else if (result.verdict === "fail") {
     // Track the failed claimant before clearing
     const redis = getRedis();
@@ -497,6 +489,20 @@ export async function completeTask(
   }
   await persistTask(task);
   return task;
+}
+
+// A funded V2_1 escrow pays only the wallet bound at fund time. Reopening it
+// let a second helper do the work while the release could pay only the first
+// (FAVOUR11 cold review, finding 1). So every "not accepted" path (a failed
+// check, a failed follow-up, a poster or mediator decline) keeps the bound
+// claimant and clears the proof, and they may try again. The poster's refund
+// after the deadline is unchanged (FAVOUR12 round 2, finding 2).
+function keepBoundClaimant(task: Task): void {
+  task.status = "claimed";
+  task.proofImageUrl = null;
+  task.proofImages = null;
+  task.proofNote = null;
+  task.verificationResult = null;
 }
 
 // A usdc-v2 favour funded on a bound-recipient rail (versions 2 and 3, the same
@@ -705,6 +711,8 @@ export async function posterConfirm(id: string, approved: boolean): Promise<Task
 
   if (approved) {
     await settleLatePass(task);
+  } else if (boundEscrowHeld(task)) {
+    keepBoundClaimant(task);
   } else {
     task.status = "open";
     task.claimant = null;
@@ -743,6 +751,8 @@ export async function resolveFollowUp(
   task.verificationResult = result;
   if (result.verdict === "pass") {
     await settleLatePass(task);
+  } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
+    keepBoundClaimant(task);
   } else if (result.verdict === "fail") {
     task.status = "open";
     task.claimant = null;

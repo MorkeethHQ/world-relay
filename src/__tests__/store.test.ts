@@ -452,3 +452,59 @@ describe("a follow-up verdict applies only to a favour that is still claimed", (
     expect(mockStore.get(`task:${t.id}`)).toBe(before);
   });
 });
+
+// FAVOUR12 round 2, finding 2 (8 Dec 2026). The fail branch of completeTask kept
+// the bound claimant, but a failed follow-up and a declined flag (poster,
+// mediator, jury, house review) still reopened a funded V2_1 favour. A second
+// helper could then do the work and never be paid: the contract pays only the
+// wallet bound at fund time, and prepare-release refuses anyone else.
+describe("a bound funded favour stays with its helper on every decline", () => {
+  const ANA = "0x244eee7101fee95d5040452d235dea5a5baa786b";
+  const BEN = "0x" + "b2".repeat(20);
+  async function flaggedBound(version: number) {
+    const task = await createTask({ poster: "p", description: `bound v${version}`, location: "x", bountyUsdc: 5, deadlineHours: 1 });
+    await claimTask(task.id, ANA);
+    const raw = JSON.parse(mockStore.get(`task:${task.id}`)!);
+    Object.assign(raw, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: version });
+    mockStore.set(`task:${task.id}`, JSON.stringify(raw));
+    await submitProof(task.id, "url", "unclear proof", null, ANA);
+    await completeTask(task.id, { verdict: "flag", reasoning: "unclear", confidence: 0.5 });
+    return task.id;
+  }
+  const kept = (t: any) => {
+    expect(t.status).toBe("claimed");
+    expect(t.claimant).toBe(ANA);
+    expect(t.proofNote).toBeNull();
+    expect(t.proofImageUrl).toBeNull();
+    expect(t.verificationResult).toBeNull();
+  };
+
+  for (const version of [2, 3]) {
+    it(`a failed follow-up keeps the bound claimant, version ${version}`, async () => {
+      const id = await flaggedBound(version);
+      await setFollowUp(id, "Which shelf?", 0.5);
+      kept(await resolveFollowUp(id, { verdict: "fail", reasoning: "no", confidence: 0.2 }));
+    });
+    it(`a declined flag keeps the bound claimant, version ${version}`, async () => {
+      const id = await flaggedBound(version);
+      kept(await posterConfirm(id, false));
+    });
+  }
+
+  it("after a decline nobody else can take it, and the bound helper can try again and finish", async () => {
+    const id = await flaggedBound(3);
+    await posterConfirm(id, false);
+    expect(await claimTask(id, BEN)).toBeNull();
+    await submitProof(id, "url2", "clear proof", null, ANA);
+    const done = await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.95 });
+    expect(done!.status).toBe("completed");
+    expect(done!.claimant).toBe(ANA);
+  });
+
+  it("FavourPots (version 4) still reopens on a decline: its release pays whoever holds it", async () => {
+    const id = await flaggedBound(4);
+    const t = await posterConfirm(id, false);
+    expect(t!.status).toBe("open");
+    expect(t!.claimant).toBeNull();
+  });
+});
