@@ -31,6 +31,7 @@ import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { recordReferralActivation } from "@/lib/referral";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
 import { toApiTask } from "@/lib/task-serializer";
+import { recordPointsOwed } from "@/lib/points-owed";
 import { buildContribution, checkCompletedTask, claimCompletionSlot, recordTaskCompletion } from "@/lib/completions";
 import { getPublishedCampaign, kindOfTask, recordCampaignResult, shortAddress } from "@/lib/campaign-drafts";
 import { isWelcomeSourceRow } from "@/lib/welcome-shape";
@@ -677,7 +678,11 @@ export async function POST(req: NextRequest) {
       // Count this earn against the claimant's daily seeded-task cap.
       recordSeededEarn(task, task.claimant).catch(console.error);
       // Award attempt and completion points only on a passing verdict.
-      if (!companyCompletionCommitted) await recordFavourAttempted(task.claimant);
+      if (!companyCompletionCommitted) {
+        await recordFavourAttempted(task.claimant).catch((err) => {
+          console.error(`[verify-proof] attempt count not written for ${task.claimant} on ${taskId}:`, err);
+        });
+      }
       // claimantLevel, NOT the stale task.claimantVerification: passing the stale
       // null left rep.verificationLevel at "wallet" for every Orb human (live: 0 of
       // 33 correct), so getTrustScore withheld the orb +0.3 and mis-sorted the
@@ -693,17 +698,28 @@ export async function POST(req: NextRequest) {
       // the chain shows Released. AI pass here = "proof verified, awaiting
       // poster release", tracked via markSettlementPending below.
       if (task.rewardType !== "usdc-v2" && !companyCompletionCommitted) {
-        await recordCompletion(task.claimant, task.bountyUsdc, result.confidence, claimantLevel || undefined, taskIsRealMoney);
-        const claimantRep2 = await getReputation(task.claimant);
-        // Honest pricing: a points task pays exactly its advertised bounty.
-        const completion = completionPointsFor(task.rewardType, task.bountyUsdc);
-        await recordFavourCompleted(task.claimant, claimantRep2.currentStreak, completion);
-        // Reported back so the pass screen can show the EXACT number written,
-        // rather than re-deriving the advertised bounty and quietly dropping the
-        // streak bonus. Same two pure functions the writer uses, same inputs, in
-        // the same request, so the screen and the stored record cannot disagree.
-        pointsAwarded = completion + streakBonusFor(claimantRep2.currentStreak);
-        streakBonusAwarded = streakBonusFor(claimantRep2.currentStreak);
+        // A points writer can throw ("points system busy": the wallet lock fails
+        // closed). The favour is already complete and its slot taken, so a throw
+        // here used to abort the request: no History row and a refused retry
+        // (FAVOUR11 cold review, finding 9). Now the History row below is still
+        // written, no points are claimed, and the pass is listed as owed.
+        try {
+          await recordCompletion(task.claimant, task.bountyUsdc, result.confidence, claimantLevel || undefined, taskIsRealMoney);
+          const claimantRep2 = await getReputation(task.claimant);
+          // Honest pricing: a points task pays exactly its advertised bounty.
+          const completion = completionPointsFor(task.rewardType, task.bountyUsdc);
+          await recordFavourCompleted(task.claimant, claimantRep2.currentStreak, completion);
+          // Reported back so the pass screen can show the EXACT number written,
+          // rather than re-deriving the advertised bounty and quietly dropping the
+          // streak bonus. Same two pure functions the writer uses, same inputs, in
+          // the same request, so the screen and the stored record cannot disagree.
+          pointsAwarded = completion + streakBonusFor(claimantRep2.currentStreak);
+          streakBonusAwarded = streakBonusFor(claimantRep2.currentStreak);
+        } catch (err) {
+          pointsAwarded = null;
+          streakBonusAwarded = 0;
+          await recordPointsOwed({ wallet: task.claimant, taskId, reason: String((err as Error)?.message ?? err) });
+        }
       }
     } else if (result.verdict === "fail") {
       recordFailure(task.claimant).catch(console.error);
