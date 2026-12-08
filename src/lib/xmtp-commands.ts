@@ -286,7 +286,9 @@ async function handleProof(
   // Store the proof image as a data URI
   const proofImageUrl = `data:image/jpeg;base64,${imageBase64}`;
 
-  const updated = await submitProof(task.id, proofImageUrl, proofNote);
+  // Saved only into the claim this command was checked against: the same
+  // holder and the same claim id (FAVOUR14 round 1, finding 8).
+  const updated = await submitProof(task.id, proofImageUrl, proofNote, null, task.claimant, undefined, { claimId: task.claimId ?? null });
   if (!updated) {
     return [
       `❌ PROOF SUBMISSION FAILED`,

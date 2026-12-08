@@ -345,7 +345,7 @@ describe("D. release", () => {
   it("poster gets releaseFavour(id, claimant)", async () => {
     seed(pinned);
     chain.favour = funded();
-    const body = await (await post({ action: "prepare-release", taskId: "fav-1", poster: POSTER })).json();
+    const body = await (await post({ action: "prepare-release", taskId: "fav-1", poster: POSTER, recipient: HELPER })).json();
     const d = decodeFunctionData({ abi: FAVOUR_POTS_ABI, data: body.payload.transactions[0].data });
     expect(d.functionName).toBe("releaseFavour");
     const [rid, rto] = d.args as readonly [string, string];

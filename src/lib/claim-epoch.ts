@@ -24,3 +24,11 @@ export function claimTag(task: Pick<Task, "claimant" | "claimId">): ClaimTag {
   if (!task.claimant) return SHARED;
   return task.claimId ?? null;
 }
+
+// A funded v2/v3 escrow, neither released nor refunded. It pays the wallet
+// bound at fund time and nobody else, so only that wallet may take the favour.
+export function boundEscrowOpen(task: Pick<Task, "rewardType" | "escrowTxHash" | "escrowV2Address" | "escrowV2Version" | "settlementTx" | "escrowV2RefundTx">): boolean {
+  return task.rewardType === "usdc-v2" && !!task.escrowTxHash && !!task.escrowV2Address &&
+    (task.escrowV2Version === 2 || task.escrowV2Version === 3) &&
+    !task.settlementTx && !task.escrowV2RefundTx;
+}

@@ -154,7 +154,7 @@ export async function handleV4(
   req: NextRequest,
   action: string,
   task: Task,
-  body: { poster?: string; txHash?: string; secret?: string }
+  body: { poster?: string; txHash?: string; secret?: string; recipient?: string }
 ): Promise<NextResponse> {
   const id = idFor(task);
   const address = addressFor(task);
@@ -250,13 +250,18 @@ export async function handleV4(
       const authErr = ownerRefusal(req, poster, Date.now());
       if (authErr) return NextResponse.json(authErr, { status: 403 });
       if (!isWallet(task.claimant)) return NextResponse.json({ error: "Nobody has done this favour yet" }, { status: 400 });
+      // The poster names the helper whose work they looked at. If someone else
+      // holds the favour now, nothing is prepared (FAVOUR14 round 1, finding 1).
+      if (!isWallet(body.recipient) || body.recipient.toLowerCase() !== task.claimant.toLowerCase()) {
+        return NextResponse.json({ error: stalePayment }, { status: 409 });
+      }
       const rec = await getFavourRecord(id, address);
       if (!rec || rec.status !== FavourStatus.Funded) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
-      // The payment names this claim's helper, and from now on no decline can
-      // hand the favour to someone else (FAVOUR13 review, finding 2).
-      const locked = await lockPaymentClaim(task.id, { claimant: task.claimant, claimId: task.claimId ?? null });
+      // The payment names this claim's helper, and for PAYMENT_LOCK_MS no
+      // decline can hand the favour to someone else (FAVOUR13 review, finding 2).
+      const locked = await lockPaymentClaim(task.id, { claimant: body.recipient, claimId: task.claimId ?? null });
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       return NextResponse.json({
         rail: FAVOUR_POTS_VERSION,

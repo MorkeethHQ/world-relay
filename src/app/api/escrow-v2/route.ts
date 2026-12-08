@@ -182,6 +182,7 @@ export async function POST(req: NextRequest) {
     poster?: string;
     txHash?: string;
     secret?: string;
+    recipient?: string;
   };
   try {
     body = await req.json();
@@ -307,7 +308,8 @@ export async function POST(req: NextRequest) {
       if (!confirmedTx) {
         return NextResponse.json({ funded: false, error: "Could not corroborate the funding transaction yet — try again shortly" }, { status: 409 });
       }
-      // Written only while the wallet the escrow pays still holds the favour.
+      // If the wallet the escrow pays no longer holds the favour, the store
+      // ends that claim as it books the escrow.
       const updated = await markEscrowV2Funded(taskId, {
         contractAddress: address,
         version: ESCROW_V2_VERSION,

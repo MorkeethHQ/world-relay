@@ -44,7 +44,7 @@ async function verifyOnChain(taskId: string, action: "verify-funded" | "verify-r
 
 export function PaySlotsScreen({ v, projectId, busy, note, onTake, onFund, onRelease, onRefund, signedIn }: {
   v: PayView; projectId: string; busy: Busy; note: string | null;
-  onTake: () => void; onFund: () => void; onRelease: (taskId: string) => void; onRefund: (taskId: string) => void; signedIn: boolean;
+  onTake: () => void; onFund: () => void; onRelease: (taskId: string, reviewer: string | null) => void; onRefund: (taskId: string) => void; signedIn: boolean;
 }) {
   const plan = v.plan;
   if (!plan) return null;
@@ -77,7 +77,7 @@ export function PaySlotsScreen({ v, projectId, busy, note, onTake, onFund, onRel
               <p className="fv-body text-[12px] fv-num break-all">{s.reviewer ? `${s.reviewer.slice(0, 6)}…${s.reviewer.slice(-4)}` : "Reviewer"} · refund after {shortDate(s.reclaimAfter)}</p>
             </div>
             {s.state === "reviewed" && (
-              <button type="button" className="fv-btn fv-btn-sm fv-btn-ink" disabled={busy !== null} onClick={() => onRelease(s.taskId)}>
+              <button type="button" className="fv-btn fv-btn-sm fv-btn-ink" disabled={busy !== null} onClick={() => onRelease(s.taskId, s.reviewer ?? null)}>
                 {busy === s.taskId ? "Confirm…" : `Approve, pay ${plan.perReviewUsd}`}
               </button>
             )}
@@ -167,10 +167,10 @@ export function PaySlots({ projectId, userId, onNeedSignIn }: { projectId: strin
     setBusy(null);
   };
 
-  const perSlot = (taskId: string, prepare: "prepare-release" | "prepare-refund", verify: "verify-released" | "verify-refunded", key: "released" | "refunded", ok: string) => async () => {
+  const perSlot = (taskId: string, prepare: "prepare-release" | "prepare-refund", verify: "verify-released" | "verify-refunded", key: "released" | "refunded", ok: string, recipient?: string | null) => async () => {
     if (!userId) return onNeedSignIn();
     setBusy(taskId); setNote(null);
-    const r = await sendWithReauth(() => post("/api/escrow-v2", { action: prepare, taskId, poster: userId }), userId).catch(() => null);
+    const r = await sendWithReauth(() => post("/api/escrow-v2", { action: prepare, taskId, poster: userId, ...(recipient ? { recipient } : {}) }), userId).catch(() => null);
     const b = r ? await r.json().catch(() => null) : null;
     if (!r?.ok) { setNote(typeof b?.error === "string" ? b.error : "Could not prepare."); setBusy(null); return; }
     await sign(b, () => verifyOnChain(taskId, verify, key, null), ok);
@@ -181,7 +181,7 @@ export function PaySlots({ projectId, userId, onNeedSignIn }: { projectId: strin
   return (
     <PaySlotsScreen v={v} projectId={projectId} busy={busy} note={note} signedIn={!!userId}
       onTake={onTake} onFund={onFund}
-      onRelease={(id) => perSlot(id, "prepare-release", "verify-released", "released", "Released on chain. The reviewer is paid.")()}
+      onRelease={(id, reviewer) => perSlot(id, "prepare-release", "verify-released", "released", "Released on chain. The reviewer is paid.", reviewer)()}
       onRefund={(id) => perSlot(id, "prepare-refund", "verify-refunded", "refunded", "Refund confirmed on chain.")()} />
   );
 }

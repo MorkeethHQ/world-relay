@@ -78,7 +78,7 @@ function fullTask(): Task {
     escrowV2PaidUsdc: 2.925,
     claimedAt: "2026-12-08T10:00:00.000Z",
     claimId: "c-1",
-    paymentClaim: { claimId: "c-1", recipient: "0xabc" },
+    paymentClaim: { claimId: "c-1", recipient: "0xabc", at: 1 },
     escrowV2RefundTx: "0x" + "5".repeat(64),
     maxCompletions: 1,
     completionCount: 1,

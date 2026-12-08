@@ -1107,7 +1107,9 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
       const prep = await fetch("/api/escrow-v2", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: prepareAction, taskId: task.id, poster: userId }),
+        // A release names the helper shown on this screen; the server refuses
+        // if someone else holds the favour now.
+        body: JSON.stringify({ action: prepareAction, taskId: task.id, poster: userId, ...(prepareAction === "prepare-release" ? { recipient: task.claimant } : {}) }),
       });
       const prepData = await prep.json();
       if (!prep.ok || !prepData.payload) {
@@ -1223,7 +1225,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
           <p className="text-xs text-gray-500">
             {isPots
               ? task.claimant
-                ? "When the favour is done, confirm to pay the person who did it. Once you start paying, the favour stays with them."
+                ? "When the favour is done, confirm to pay the person who did it. For 30 minutes after you start paying, the favour stays with them."
                 : "Your USDC is waiting on-chain. You can pay as soon as someone does the favour."
               : task.pendingRelease
                 ? "The proof passed verification. Confirm completion to pay the runner — the contract can only ever pay the wallet bound at funding."

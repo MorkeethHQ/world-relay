@@ -5,7 +5,7 @@ import { completedClaimantsKey } from "./completions";
 import { getAgent } from "./agents";
 import { recordFundingReward } from "./proof-of-favour";
 import { CUSTODY_RETIRED } from "./custody";
-import type { DecidedProof } from "./claim-epoch";
+import { boundEscrowOpen, type DecidedProof } from "./claim-epoch";
 export type { Task, TaskStatus, TaskCategory };
 
 const TASK_PREFIX = "task:";
@@ -448,12 +448,8 @@ function endClaim(task: Task): void {
 // A funded v2/v3 escrow pays the wallet bound at fund time and nobody else.
 // A row reopened by older code (before 58a1561) can sit open with that money
 // on it. A claim is allowed only by the wallet the contract pays, as read from
-// the chain by the caller (FAVOUR13 review, finding 3).
-export function boundEscrowOpen(task: Task): boolean {
-  return task.rewardType === "usdc-v2" && !!task.escrowTxHash && !!task.escrowV2Address &&
-    (task.escrowV2Version === 2 || task.escrowV2Version === 3) &&
-    !task.settlementTx && !task.escrowV2RefundTx;
-}
+// the chain by the caller (FAVOUR13 review, finding 3). boundEscrowOpen is in
+// lib/claim-epoch.ts.
 function canPayClaimant(task: Task, claimant: string, boundPayee: string | null | undefined): boolean {
   return !boundEscrowOpen(task) || sameHolder(claimant, boundPayee);
 }
@@ -465,7 +461,8 @@ export async function submitProof(
   proofImages?: string[] | null,
   submitter?: string | null,
   verificationLevel?: "orb" | "device" | "wallet" | null,
-  opts?: { boundPayee?: string | null },
+  // claimId: the claim the caller read. The proof is saved only into that claim.
+  opts?: { boundPayee?: string | null; claimId?: string | null },
 ): Promise<Task | null> {
   const redis = getRedis();
   // The same lock as claimTask (FAVOUR12 round 2, finding 1). Each writes the
@@ -485,6 +482,7 @@ export async function submitProof(
       // the stored claimant, so a proof saved under their claim paid them for this
       // person's work.
       if (task.status === "claimed" && submitter && !sameHolder(task.claimant, submitter)) return false;
+      if (task.status === "claimed" && opts?.claimId !== undefined && (task.claimId ?? null) !== opts.claimId) return false;
       if (task.status === "open") {
         // An open task has no claimant yet. Proof may attach only if the submitter
         // is claiming it in the same step (verify-proof always passes a submitter;
@@ -607,9 +605,14 @@ function keepBoundClaimant(task: Task): void {
 function claimLocked(task: Task): boolean {
   return boundEscrowHeld(task) || paymentStarted(task);
 }
+// The lock lasts PAYMENT_LOCK_MS from the last prepare (FAVOUR14 round 1,
+// finding 2): a poster who prepares and never signs is not tied to that helper
+// for good. Each prepare renews it.
+export const PAYMENT_LOCK_MS = 30 * 60_000;
 function paymentStarted(task: Task): boolean {
   const p = task.paymentClaim;
   return !!p && sameHolder(p.recipient, task.claimant) && (p.claimId ?? null) === (task.claimId ?? null) &&
+    typeof p.at === "number" && Date.now() - p.at < PAYMENT_LOCK_MS &&
     !task.settlementTx && !task.escrowV2RefundTx;
 }
 
@@ -667,7 +670,10 @@ export async function markEscrowV2Funded(
     if (row.rewardType !== "usdc-v2") return false;
     // Idempotent: a second verified fund report for the same task changes nothing.
     if (row.escrowTxHash && row.escrowV2Address) { already = row; return false; }
-    if (info.boundRecipient !== undefined && !sameHolder(row.claimant, info.boundRecipient)) return false;
+    // The escrow is on chain either way, so it is booked (the refund path needs
+    // it). If the wallet it pays no longer holds the favour, that claim ends:
+    // only the paid wallet may take it again (claimTask).
+    if (info.boundRecipient !== undefined && !sameHolder(row.claimant, info.boundRecipient)) endClaim(row);
     row.escrowTxHash = info.fundTxHash;
     row.escrowV2Address = info.contractAddress;
     row.escrowV2Version = info.version;
@@ -684,7 +690,7 @@ export async function lockPaymentClaim(id: string, expected: { claimant: string;
   return mutateTask(id, (task) => {
     if (task.settlementTx || task.escrowV2RefundTx) return false;
     if (!sameHolder(task.claimant, expected.claimant) || (task.claimId ?? null) !== (expected.claimId ?? null)) return false;
-    task.paymentClaim = { claimId: task.claimId ?? null, recipient: task.claimant! };
+    task.paymentClaim = { claimId: task.claimId ?? null, recipient: task.claimant!, at: Date.now() };
     return true;
   });
 }
@@ -820,9 +826,28 @@ function settleLatePass(task: Task): string | null {
 }
 
 // Takes a person's completer slot. SADD is idempotent, so a retried transition
-// may take it again safely.
-async function takeCompleterSlot(taskId: string, completer: string | null): Promise<void> {
-  if (completer) await getRedis()!.sadd(completedClaimantsKey(taskId), completer);
+// may take it again safely. Returns true if this call added it.
+async function takeCompleterSlot(taskId: string, completer: string | null): Promise<boolean> {
+  if (!completer) return false;
+  return Number(await getRedis()!.sadd(completedClaimantsKey(taskId), completer)) === 1;
+}
+
+// A late pass takes the slot before its commit. If the transition is then
+// refused (the proof changed under it), a slot this transition added is given
+// back, so the person is not told later that they already finished it
+// (FAVOUR14 round 1, finding 11).
+async function withSlotRollback(id: string, run: (take: (completer: string | null) => Promise<void>) => Promise<Task | null>): Promise<Task | null> {
+  const added = new Set<string>();
+  const take = async (completer: string | null) => { if (await takeCompleterSlot(id, completer)) added.add(completer!); };
+  let out: Task | null = null;
+  try {
+    out = await run(take);
+    return out;
+  } finally {
+    if (!out && added.size) {
+      await getRedis()!.srem(completedClaimantsKey(id), ...added).catch((err) => console.error(`[Store] slot not given back on ${id}:`, err));
+    }
+  }
 }
 
 // `decided` is the proof the caller looked at (its holder and proof id). When
@@ -842,7 +867,7 @@ function sameProof(task: Task, decided: DecidedProof): boolean {
 }
 
 export async function posterConfirm(id: string, approved: boolean, decided: DecidedProof): Promise<Task | null> {
-  return mutateTask(id, async (task) => {
+  return withSlotRollback(id, (take) => mutateTask(id, async (task) => {
     if (task.companyCampaignId || task.verificationResult?.verdict !== "flag") return false;
 
     // A flag can be decided once (2026-10-05). A single-reply favour keeps its
@@ -852,7 +877,7 @@ export async function posterConfirm(id: string, approved: boolean, decided: Deci
     if (!sameProof(task, decided)) return false;
 
     if (approved) {
-      await takeCompleterSlot(task.id, settleLatePass(task));
+      await take(settleLatePass(task));
     } else if (claimLocked(task)) {
       keepBoundClaimant(task);
     } else {
@@ -860,7 +885,7 @@ export async function posterConfirm(id: string, approved: boolean, decided: Deci
     }
     task.aiFollowUp = null;
     return true;
-  });
+  }));
 }
 
 export async function setFollowUp(id: string, question: string, confidence: number, about: DecidedProof): Promise<Task | null> {
@@ -877,7 +902,7 @@ export async function resolveFollowUp(
   result: { verdict: "pass" | "flag" | "fail"; reasoning: string; confidence: number },
   decided: DecidedProof,
 ): Promise<Task | null> {
-  return mutateTask(id, async (task) => {
+  return withSlotRollback(id, (take) => mutateTask(id, async (task) => {
     // A follow-up verdict applies only to a favour that is still claimed (2026-10-05).
     // The expiry cron and a cancel change the status and leave the follow-up pending.
     // Without this check a late answer turned an expired or cancelled favour into
@@ -888,7 +913,7 @@ export async function resolveFollowUp(
     task.aiFollowUp = task.aiFollowUp ? { ...task.aiFollowUp, status: "resolved" } : null;
     task.verificationResult = result;
     if (result.verdict === "pass") {
-      await takeCompleterSlot(task.id, settleLatePass(task));
+      await take(settleLatePass(task));
     } else if (result.verdict === "fail" && claimLocked(task)) {
       keepBoundClaimant(task);
     } else if (result.verdict === "fail") {
@@ -896,5 +921,5 @@ export async function resolveFollowUp(
       task.verificationResult = result;
     }
     return true;
-  });
+  }));
 }

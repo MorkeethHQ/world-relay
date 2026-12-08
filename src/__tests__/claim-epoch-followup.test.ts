@@ -9,12 +9,13 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const POSTER = "0x2222222222222222222222222222222222222222";
 const HELPER = "0xcccccccccccccccccccccccccccccccccccccccc";
 const OTHER = "0xdddddddddddddddddddddddddddddddddddddddd";
-const h = vi.hoisted(() => ({ proofRefused: false, verdictRefused: false, completeCalls: [] as unknown[], credits: 0, posted: [] as unknown[][], takeOver: false }));
+const h = vi.hoisted(() => ({ proofRefused: false, verdictRefused: false, completeCalls: [] as unknown[], credits: 0, posted: [] as unknown[][], takeOver: false, broadcasts: [] as string[], boundTo: "", proofOpts: [] as unknown[] }));
 let storedTask: any = null;
 
 vi.mock("@/lib/store", () => ({
   getTask: async () => (storedTask ? structuredClone(storedTask) : null),
-  submitProof: async (_id: string, img: any, note: any, _i: any, submitter: string) => {
+  submitProof: async (_id: string, img: any, note: any, _i: any, submitter: string, _l: any, opts?: unknown) => {
+    h.proofOpts.push(opts);
     if (h.proofRefused) return null;
     storedTask = { ...storedTask, status: "claimed", claimant: submitter, proofNote: note, proofImageUrl: img, proofSubmissionId: "ps-1", claimId: "c-ana" };
     return structuredClone(storedTask);
@@ -60,7 +61,8 @@ vi.mock("@/lib/notifications", () => ({ notifyProofSubmitted: async () => {}, no
 vi.mock("@/lib/notifications-store", () => ({ addNotification: async () => {} }));
 vi.mock("@/lib/attestation", () => ({ postAttestation: async () => null }));
 vi.mock("@/lib/webhooks", () => ({ fireWebhook: async () => {} }));
-vi.mock("@/lib/sse", () => ({ broadcastEvent: () => {} }));
+vi.mock("@/lib/sse", () => ({ broadcastEvent: (e: string) => { h.broadcasts.push(e); } }));
+vi.mock("@/lib/escrow-v2", async (orig) => ({ ...(await (orig() as Promise<any>)), getEscrowV2Record: async () => ({ status: 1, recipient: h.boundTo }) }));
 vi.mock("@/lib/image-upload", () => ({ uploadProofImage: async () => "https://example.test/p.jpg" }));
 vi.mock("@/lib/track", () => ({ trackEvent: async () => {} }));
 vi.mock("@/lib/referral", () => ({ recordReferralActivation: async () => {} }));
@@ -79,7 +81,7 @@ beforeEach(() => {
   process.env.SESSION_SECRET = "test-secret";
   process.env.ANTHROPIC_API_KEY = "test-key";
   delete process.env.OPENROUTER_API_KEY;
-  h.proofRefused = false; h.posted = []; h.takeOver = false; h.verdictRefused = false; h.completeCalls = []; h.credits = 0;
+  h.proofRefused = false; h.posted = []; h.takeOver = false; h.broadcasts = []; h.boundTo = ""; h.proofOpts = []; h.verdictRefused = false; h.completeCalls = []; h.credits = 0;
   storedTask = {
     id: "t1", poster: POSTER, claimant: null, category: "social", description: "Check the shelf", location: "Paris",
     lat: null, lng: null, bountyUsdc: 10, deadline: new Date(Date.now() + 86400000).toISOString(), status: "open",
@@ -104,5 +106,28 @@ describe("a delayed AI follow-up reaches only the claim it is about", () => {
     await submit();
     expect(h.posted).toHaveLength(0);
     expect(storedTask.aiFollowUp).toBeFalsy();
+  });
+});
+
+describe("FAVOUR14 round 1: the direct proof path", () => {
+  it("finding 6: a private Welcome instance is never broadcast to the live feed", async () => {
+    storedTask.welcomeFor = HELPER.toLowerCase();
+    await submit();
+    expect(h.broadcasts).toEqual([]);
+  });
+  it("finding 7: an open restricted favour needs its claim code, through /claim", async () => {
+    storedTask.claimCode = "TESTCODE";
+    const res = await submit();
+    expect(res.status).toBe(403);
+    expect((await res.json()).requiresCode).toBe(true);
+    expect(h.proofOpts).toHaveLength(0);
+  });
+  it("finding 10: the wallet a reopened bound escrow pays may send a direct proof; another may not", async () => {
+    Object.assign(storedTask, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: 3 });
+    h.boundTo = OTHER;
+    expect((await submit()).status).toBe(409);
+    h.boundTo = HELPER;
+    await submit();
+    expect(h.proofOpts.at(-1)).toEqual({ boundPayee: HELPER });
   });
 });

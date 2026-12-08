@@ -5,7 +5,8 @@ import { ensureCompanyAppeal } from "@/lib/company-appeal";
 import { recordCompanyEvidence, getCompanyCompletion } from "@/lib/company-review";
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, submitProof, completeTask, setAttestationHash, setFollowUp, spawnRecurringTask, markSettled, markSettlementPending } from "@/lib/store";
-import { decidedFrom } from "@/lib/claim-epoch";
+import { boundEscrowOpen, decidedFrom } from "@/lib/claim-epoch";
+import { getEscrowV2Record } from "@/lib/escrow-v2";
 import { verifyProof, verifyProofConsensus, verifyProofStub } from "@/lib/verify-proof";
 import { personTip } from "@/lib/proof-tip";
 import type { ConsensusResult } from "@/lib/verify-proof";
@@ -216,6 +217,15 @@ export async function POST(req: NextRequest) {
   if (task.status !== "open" && task.status !== "claimed") {
     return NextResponse.json({ error: "Task is no longer accepting submissions" }, { status: 400 });
   }
+  // A restricted favour is taken with its code, through /claim, which checks
+  // it. A direct proof would take it without one (FAVOUR14 round 1, finding 7).
+  if (task.status === "open" && task.claimCode) {
+    return NextResponse.json({
+      error: "Claim this favour with its code first",
+      requiresCode: true,
+      message: "This is a restricted bounty. Claim it with the claim code, then send your proof.",
+    }, { status: 403 });
+  }
   // If already claimed by someone else, only that person can submit
   if (!demoMode && task.status === "claimed" && task.claimant && submitter !== task.claimant) {
     return NextResponse.json({ error: "Someone else is already working on this" }, { status: 403 });
@@ -380,6 +390,18 @@ export async function POST(req: NextRequest) {
     locationVerified = distanceKm <= 2;
   }
 
+  // An open favour with a funded v2/v3 escrow on it pays one wallet, read
+  // from the chain. Only that wallet may take it (FAVOUR14 round 1, finding 10).
+  let boundPayee: string | null = null;
+  if (task.status === "open" && boundEscrowOpen(task)) {
+    const record = await getEscrowV2Record(taskId, task.escrowV2Address as `0x${string}`).catch(() => null);
+    if (!record) return NextResponse.json({ error: "Could not check this favour's payment. Try again shortly." }, { status: 503 });
+    if (!submitter || record.recipient.toLowerCase() !== String(submitter).toLowerCase()) {
+      return NextResponse.json({ error: "Payment locked to another helper", message: "This favour's payment is locked to the helper who first took it. It cannot pay anyone else." }, { status: 409 });
+    }
+    boundPayee = record.recipient;
+  }
+
   const proofImageUrls = await Promise.all(
     proofImages.map((img: string, i: number) => uploadProofImage(img, taskId, i))
   );
@@ -389,7 +411,8 @@ export async function POST(req: NextRequest) {
     proofNote || null,
     proofImageUrls.length > 0 ? proofImageUrls : null,
     submitter,
-    claimantLevel === "orb" || claimantLevel === "device" || claimantLevel === "wallet" ? claimantLevel : null
+    claimantLevel === "orb" || claimantLevel === "device" || claimantLevel === "wallet" ? claimantLevel : null,
+    { boundPayee },
   );
   // The store refused the proof: someone else holds the favour now, or another
   // write held it. Nothing was saved, so nothing is checked, credited or paid
@@ -412,7 +435,9 @@ export async function POST(req: NextRequest) {
   }
   await postProofSubmitted(taskId, claim, proofNote);
 
-  broadcastEvent("task:proof", {
+  // A private Welcome instance is one person's. The live feed reaches guests,
+  // so it never carries one (FAVOUR14 round 1, finding 6).
+  if (!task.welcomeFor) broadcastEvent("task:proof", {
     taskId,
     description: task.description.slice(0, 60),
     location: task.location,
@@ -905,7 +930,7 @@ export async function POST(req: NextRequest) {
     fireWebhook(finalTask).catch(console.error);
   }
 
-  broadcastEvent("task:verified", {
+  if (!task.welcomeFor) broadcastEvent("task:verified", {
     taskId,
     description: task.description.slice(0, 60),
     location: task.location,

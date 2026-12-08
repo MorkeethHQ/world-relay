@@ -3942,7 +3942,7 @@ function TaskDetail({
       const prep = await fetch("/api/escrow-v2", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: prepare, taskId: currentTask.id, poster: userId }),
+        body: JSON.stringify({ action: prepare, taskId: currentTask.id, poster: userId, ...(kind === "pay" ? { recipient: currentTask.claimant } : {}) }),
       });
       const body = await prep.json().catch(() => ({}));
       if (!prep.ok || !body.payload) {
