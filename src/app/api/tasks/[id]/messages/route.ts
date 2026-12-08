@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { addMessage, getMessages } from "@/lib/messages";
+import { addMessage, threadFor } from "@/lib/messages";
 import { getTask } from "@/lib/store";
 import { postUserMessage } from "@/lib/xmtp";
 import { processIncomingMessage } from "@/lib/xmtp-commands";
@@ -44,7 +44,7 @@ export async function GET(
   }
   if (refusal) return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: refusal.status, headers: PRIVATE });
 
-  return NextResponse.json({ messages: await getMessages(id) }, { headers: PRIVATE });
+  return NextResponse.json({ messages: await threadFor(task, getAuthedAddress(req, Date.now())) }, { headers: PRIVATE });
 }
 
 export async function POST(
@@ -84,5 +84,5 @@ export async function POST(
     await addMessage(id, "relay-bot", botResponse);
   }
 
-  return NextResponse.json({ messages: await getMessages(id) });
+  return NextResponse.json({ messages: await threadFor(task, sender) });
 }

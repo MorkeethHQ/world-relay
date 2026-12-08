@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, resolveFollowUp, setAttestationHash, markSettled, markSettlementPending } from "@/lib/store";
-import { getMessages } from "@/lib/messages";
+import { getMessages, scopeToClaim } from "@/lib/messages";
 import { evaluateFollowUp } from "@/lib/ai-chat";
 import { postReEvaluationResult } from "@/lib/xmtp";
 import { notifyVerified, notifyFlagged } from "@/lib/notifications";
@@ -45,7 +45,8 @@ export async function POST(
     return NextResponse.json({ error: "This favour is no longer waiting for a follow-up" }, { status: 400 });
   }
 
-  const messages = await getMessages(id);
+  // Only this claim's thread, never an earlier helper's (round 2 finding 5).
+  const messages = scopeToClaim(await getMessages(id), task);
   const followUpIndex = messages.findIndex(m =>
     m.sender === "relay-bot" && (m.text.includes("FOLLOW-UP") || m.text.includes("AI FOLLOW-UP"))
   );

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, posterConfirm, setAttestationHash, markSettled, markSettlementPending } from "@/lib/store";
 import { addressMatches, getAuthedAddress } from "@/lib/session";
-import { getMessages } from "@/lib/messages";
+import { getMessages, scopeToClaim } from "@/lib/messages";
 import { mediateDispute } from "@/lib/ai-chat";
 import { postDisputeVerdict } from "@/lib/xmtp";
 import { notifyVerified } from "@/lib/notifications";
@@ -50,7 +50,8 @@ export async function POST(
     return NextResponse.json({ error: "This proof has already been decided" }, { status: 400 });
   }
 
-  const messages = await getMessages(id);
+  // Only this claim's thread, never an earlier helper's (round 2 finding 5).
+  const messages = scopeToClaim(await getMessages(id), task);
   const threadHistory = messages
     .map(m => `[${m.sender === "relay-bot" ? "RELAY" : m.sender}]: ${m.text}`)
     .join("\n");

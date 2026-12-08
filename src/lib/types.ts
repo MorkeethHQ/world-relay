@@ -86,6 +86,8 @@ export type Task = {
   donOnChainId: number | null;
   donStakeTxHash: string | null;
   claimantVerification?: "orb" | "device" | "wallet" | null;
+  // When the current claimant took the favour. Their thread starts here.
+  claimedAt?: string | null;
   requiresClaim: boolean;
   // Settlement tracking. pendingRelease=true means the proof verified (pass) but
   // the USDC payout has NOT been confirmed on-chain yet — the task is done but not

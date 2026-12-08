@@ -16,6 +16,9 @@ vi.mock("@/lib/store", () => ({ getTask: async (id: string) => tasks[id] ?? null
 const messages: Record<string, any[]> = {};
 vi.mock("@/lib/messages", () => ({
   getMessages: async (id: string) => messages[id] ?? [],
+  // Scoping by claim is tested on the real lib in thread-per-claim.test.ts.
+  threadFor: async (task: { id: string }) => messages[task.id] ?? [],
+  scopeToClaim: (m: unknown[]) => m,
   addMessage: async (id: string, sender: string, text: string) => {
     (messages[id] ||= []).push({ id: "m", taskId: id, sender, text, timestamp: "t" });
   },

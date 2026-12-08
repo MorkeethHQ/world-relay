@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTask } from "@/lib/store";
-import { addMessage, getMessages } from "@/lib/messages";
+import { addMessage, threadFor } from "@/lib/messages";
 import { processIncomingMessage } from "@/lib/xmtp-commands";
 import { ownerRefusal } from "@/lib/session";
 
@@ -52,6 +52,6 @@ export async function POST(
 
   return NextResponse.json({
     response,
-    messages: await getMessages(id),
+    messages: await threadFor(task, sender),
   });
 }

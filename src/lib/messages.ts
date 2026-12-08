@@ -1,4 +1,6 @@
 import { getRedis } from "./redis";
+import { sameWallet } from "./public-id";
+import type { Task } from "./types";
 
 export type Message = {
   id: string;
@@ -47,4 +49,22 @@ export async function getMessages(taskId: string): Promise<Message[]> {
     console.error(`[Messages] Redis read failed for task ${taskId}:`, err);
     return localCache.get(taskId) || [];
   }
+}
+
+
+// ONE THREAD PER CLAIM (FAVOUR13, round 2 finding 5). A favour keeps one
+// message list, and a favour that reopens takes a new helper, who then read
+// the earlier helper's chat and the proof notes the bot echoes. The thread a
+// claimant reads, and the one the AI mediates, starts when the current claim
+// did. The poster still reads the whole list: every message was to them.
+// A row claimed before claimedAt existed has no start, so it is unchanged.
+export function scopeToClaim(messages: Message[], task: Pick<Task, "claimedAt">): Message[] {
+  const from = task.claimedAt;
+  return from ? messages.filter((m) => m.timestamp >= from) : messages;
+}
+
+export async function threadFor(task: Pick<Task, "id" | "poster" | "claimedAt">, viewer: string | null): Promise<Message[]> {
+  const messages = await getMessages(task.id);
+  if (viewer && sameWallet(viewer, task.poster)) return messages;
+  return scopeToClaim(messages, task);
 }
