@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { FavourPageHero } from "@/components/FavourPageHero";
 import type { Contribution } from "@/lib/completions";
+import type { MyPayout } from "@/lib/campaign-unlock";
 
 // HISTORY (Oscar, 10 Oct 2026: "History is great"; 19 Oct: every page in one
 // system). What I did and what I earned, newest first, plus the platform's
@@ -11,7 +12,15 @@ import type { Contribution } from "@/lib/completions";
 type Stats = { users?: { reached?: number; verified?: number }; volume?: { paidOutUsdc?: number; pointsDistributed?: number } };
 type Latest = { id: string; description: string; proofImageUrl: string | null; category?: string };
 
-export function HistoryView({ mine, stats, signedIn, error, latest }: { mine: Contribution[] | null; stats: Stats; signedIn: boolean; error: string | null; latest: Latest[] }) {
+// One plain line per payout state. Waiting is queued and not sent. On hold
+// promises nothing (rulings of 3 Dec: held rows stay held for now).
+const PAYOUT_COPY: Record<MyPayout["status"], { word: string; line: string }> = {
+  waiting: { word: "waiting", line: "Your payout is in the queue. It has not been sent yet." },
+  on_hold: { word: "on hold", line: "Nothing was sent. This payout is held for review." },
+  paid: { word: "paid", line: "Sent to your wallet." },
+};
+
+export function HistoryView({ mine, stats, signedIn, error, latest, payouts = [] }: { mine: Contribution[] | null; stats: Stats; signedIn: boolean; error: string | null; latest: Latest[]; payouts?: MyPayout[] }) {
   const points = (mine ?? []).reduce((n, c) => n + (c.points || 0), 0);
   return (
     <div className="fv min-h-screen max-w-lg mx-auto">
@@ -27,6 +36,19 @@ export function HistoryView({ mine, stats, signedIn, error, latest }: { mine: Co
           <p className="col-span-3 p-3 fv-body text-[12px]">Platform totals, cached. Your own work is below.</p>
         </section>
 
+        {signedIn && payouts.length > 0 && (
+          <section aria-label="Your payouts" className="flex flex-col gap-3">
+            {payouts.map((p) => (
+              <article key={p.campaignId} className="fv-box p-4 flex flex-col gap-1" data-payout={p.status}>
+                <div className="flex items-start justify-between gap-3">
+                  <p className="fv-h break-words flex-1 min-w-0">{p.campaignName}</p>
+                  <p className="fv-h fv-num shrink-0">${p.amountUsdc} USDC {PAYOUT_COPY[p.status].word}</p>
+                </div>
+                <p className="fv-body">{PAYOUT_COPY[p.status].line}</p>
+              </article>
+            ))}
+          </section>
+        )}
         {error && <p role="alert" className="fv-body">{error}</p>}
         {!signedIn && <div className="fv-box p-5 flex flex-col gap-3"><p className="fv-h">Sign in to see your work</p><p className="fv-body">Your reviews and points are kept with your wallet.</p><Link href="/" className="fv-btn fv-btn-ink">Explore campaigns</Link></div>}
         {signedIn && mine === null && <p className="fv-body">Reading your work…</p>}
@@ -58,6 +80,7 @@ export function HistoryScreen() {
   const [signedIn, setSignedIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [latest, setLatest] = useState<Latest[]>([]);
+  const [payouts, setPayouts] = useState<MyPayout[]>([]);
   useEffect(() => {
     fetch("/api/stats").then((r) => r.json()).then(setStats).catch(() => {});
     fetch("/api/session", { cache: "no-store", signal: AbortSignal.timeout(8000) })
@@ -66,11 +89,15 @@ export function HistoryScreen() {
         const session = await r.json();
         if (!session.authenticated) return;
         setSignedIn(true);
+        fetch("/api/me/payouts", { cache: "no-store" })
+          .then((p) => (p.ok ? p.json() : null))
+          .then((d) => { if (Array.isArray(d?.payouts)) setPayouts(d.payouts); })
+          .catch(() => {});
         const response = await fetch("/api/me/contributions", { cache: "no-store" });
         if (!response.ok) throw new Error("history");
         const data = await response.json();
         setMine(Array.isArray(data.contributions) ? data.contributions : []);
       }).catch(() => setError("Your work could not be read. Try again."));
   }, []);
-  return <HistoryView mine={mine} stats={stats} signedIn={signedIn} error={error} latest={latest} />;
+  return <HistoryView mine={mine} stats={stats} signedIn={signedIn} error={error} latest={latest} payouts={payouts} />;
 }

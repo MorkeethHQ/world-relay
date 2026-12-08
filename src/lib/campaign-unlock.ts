@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseUnits } from "viem";
 import type { Task } from "./types";
-import { getCampaign } from "./campaigns";
+import { getCampaign, getCampaigns } from "./campaigns";
 import { getRedis } from "./redis";
 import { getPayoutClients, USDC_ADDRESS } from "./escrow";
 import { trackEvent } from "./track";
@@ -104,6 +104,46 @@ export async function getUnlockProgress(campaignId: string, wallet: string): Pro
     payTx: state.paid ? state.payTx : null,
     potExhausted,
   };
+}
+
+// What a helper sees of their own $2 campaign payouts (History). Read only: it
+// never writes, never runs a script, and answers the same while payouts are
+// paused. It returns a small derived shape and never the payout record, which
+// holds the signed bytes, the nonce and the sender.
+//   paid     a final settled payout (or an old-worker row marked paid)
+//   waiting  reserved for this helper and in the payout queue; not sent yet
+//   on_hold  counted but stopped: no signer when it ran, a failed send, or an
+//            old row without a new record. Nothing is promised for these.
+export type MyPayoutStatus = "paid" | "waiting" | "on_hold";
+export type MyPayout = {
+  campaignId: string;
+  campaignName: string;
+  amountUsdc: number;
+  status: MyPayoutStatus;
+  payTx: string | null;
+};
+
+const WAITING_STATES = new Set(["reserved_unsigned", "signed", "broadcast_unresolved"]);
+
+export async function listMyPayouts(wallet: string): Promise<MyPayout[]> {
+  const redis = getRedis();
+  if (!redis || !/^0x[0-9a-f]{40}$/i.test(wallet)) return [];
+  const out: MyPayout[] = [];
+  for (const campaign of getCampaigns()) {
+    if (!campaign.unlock) continue;
+    const rec = parseJson<PayoutRecord>(await redis.get(unlockKeys.record(campaign.id, wallet)));
+    const old = parseJson<UnlockState>(await redis.get(unlockKeys.state(campaign.id, wallet)));
+    let status: MyPayoutStatus | null = null;
+    let payTx: string | null = null;
+    if (rec?.state === "settled") { status = "paid"; payTx = rec.settledHash ?? null; }
+    else if (rec && WAITING_STATES.has(rec.state)) status = "waiting";
+    else if (rec) status = "on_hold";
+    else if (old?.paid) { status = "paid"; payTx = old.payTx ?? null; }
+    else if (old?.reserved) status = "on_hold";
+    if (!status) continue;
+    out.push({ campaignId: campaign.id, campaignName: campaign.name, amountUsdc: campaign.unlock.unlockAmount, status, payTx });
+  }
+  return out;
 }
 
 // Called from the verify-proof PASS path only. Counts the completion toward the
