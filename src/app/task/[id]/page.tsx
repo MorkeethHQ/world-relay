@@ -1223,7 +1223,7 @@ function EscrowV2Panel({ task, onAction }: { task: Task; onAction: () => void })
           <p className="text-xs text-gray-500">
             {isPots
               ? task.claimant
-                ? "When the favour is done, confirm to pay the person who did it."
+                ? "When the favour is done, confirm to pay the person who did it. Once you start paying, the favour stays with them."
                 : "Your USDC is waiting on-chain. You can pay as soon as someone does the favour."
               : task.pendingRelease
                 ? "The proof passed verification. Confirm completion to pay the runner — the contract can only ever pay the wallet bound at funding."

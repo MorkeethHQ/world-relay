@@ -10,6 +10,9 @@ import { getCompanyReview } from "./company-review";
 import { checkCompletedTask, listContributions } from "./completions";
 import { posterConfirm } from "./store";
 import { getProofOfFavour } from "./proof-of-favour";
+import { decidedFrom } from "./claim-epoch";
+import { getTask as readRowForDecision } from "./store";
+const decisionFor = async (id: string) => decidedFrom((await readRowForDecision(id))!);
 
 const enabled = process.env.FAVOUR_LOCAL_REDIS_TEST === "1";
 if (enabled && !/^http:\/\/(127\.0\.0\.1|localhost):/.test(process.env.KV_REST_API_URL || "")) throw new Error("Local Redis only");
@@ -38,7 +41,7 @@ const reason = "The submitted photograph and explanation meet this request.";
 describe.skipIf(!enabled)("company review — actual Redis transaction", () => {
   it("three distinct qualified judges complete a piece once, retaining both histories and private company evidence", async () => {
     const f = await setup();
-    expect(await posterConfirm(f.task.id, true)).toBeNull();
+    expect(await posterConfirm(f.task.id, true, await decisionFor(f.task.id))).toBeNull();
     expect(await f.redis.get(`task:${f.task.id}`)).toMatchObject({ status: "claimed", completionCount: 0 });
     expect(await recordCompanyAppealVote(f.owner, f.review.id, true, reason)).toHaveProperty("error");
     expect(await recordCompanyAppealVote(wallet(), f.review.id, true, reason)).toHaveProperty("error");
@@ -107,7 +110,7 @@ describe.skipIf(!enabled)("company review — actual Redis transaction", () => {
   it("preserves ordinary noncompany poster confirmation", async () => {
     const f = await setup(); const ordinary = { ...f.task, maxCompletions: 1, companyCampaignId: undefined };
     await f.redis.set(`task:${f.task.id}`, JSON.stringify(ordinary));
-    expect(await posterConfirm(f.task.id, true)).toMatchObject({ status: "completed" });
+    expect(await posterConfirm(f.task.id, true, await decisionFor(f.task.id))).toMatchObject({ status: "completed" });
   });
   it("does not replay legacy appeals that might already have awarded points", async () => {
     const f = await setup(); await f.redis.set(`appeal:resolved:${f.task.id}`, "cleared");

@@ -1,0 +1,108 @@
+vi.mock("@/lib/proof-consent", () => ({ recordProofConsent: async () => true }));
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+// FAVOUR14, finding 5 (8 Dec 2026). A delayed AI follow-up was posted to the
+// thread even when the store refused it as stale, so the next helper could
+// read a question about the previous helper's proof. Now the question is
+// posted only when the store accepted it, under the claim it is about.
+
+const POSTER = "0x2222222222222222222222222222222222222222";
+const HELPER = "0xcccccccccccccccccccccccccccccccccccccccc";
+const OTHER = "0xdddddddddddddddddddddddddddddddddddddddd";
+const h = vi.hoisted(() => ({ proofRefused: false, verdictRefused: false, completeCalls: [] as unknown[], credits: 0, posted: [] as unknown[][], takeOver: false }));
+let storedTask: any = null;
+
+vi.mock("@/lib/store", () => ({
+  getTask: async () => (storedTask ? structuredClone(storedTask) : null),
+  submitProof: async (_id: string, img: any, note: any, _i: any, submitter: string) => {
+    if (h.proofRefused) return null;
+    storedTask = { ...storedTask, status: "claimed", claimant: submitter, proofNote: note, proofImageUrl: img, proofSubmissionId: "ps-1", claimId: "c-ana" };
+    return structuredClone(storedTask);
+  },
+  completeTask: async (_id: string, result: { verdict: string }, checked?: unknown) => {
+    h.completeCalls.push(checked);
+    if (h.verdictRefused) return null;
+    storedTask = { ...storedTask, status: result.verdict === "pass" ? "completed" : result.verdict === "flag" ? "claimed" : "open", verificationResult: result };
+    return storedTask;
+  },
+  setAttestationHash: async () => {},
+  setFollowUp: async (_id: string, q: string, _c: number, about?: any) => (storedTask.status === "claimed" && storedTask.proofSubmissionId === (about?.proofSubmissionId ?? about) ? (storedTask = { ...storedTask, aiFollowUp: { question: q, status: "pending" } }) : null),
+  spawnRecurringTask: async () => null,
+  markSettled: async () => {},
+  markSettlementPending: async () => {},
+  releaseUncheckedProof: async () => storedTask,
+}));
+vi.mock("@/lib/reputation", async (orig) => ({
+  ...(await (orig() as Promise<any>)),
+  recordCompletion: async () => { h.credits++; return {}; },
+  recordFailure: async () => ({}),
+  getReputation: async () => ({ address: "0x", tasksCompleted: 0, tasksFailed: 0, totalEarnedUsdc: 0, totalPointsEarned: 0, avgConfidence: 0, verificationLevel: "orb", lastActiveAt: new Date().toISOString(), currentStreak: 0, longestStreak: 0 }),
+}));
+vi.mock("@/lib/verify-proof", () => {
+  const r = async () => ({ verdict: "flag", confidence: 0.7, reasoning: "unsure" });
+  return { verifyProof: r, verifyProofConsensus: async () => ({ ...(await r()), models: [] }), verifyProofStub: r };
+});
+vi.mock("@/lib/redis", () => ({ getRedis: () => null }));
+vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ ok: true }), getClientIp: () => "127.0.0.1" }));
+vi.mock("@/lib/verification-tier", () => ({ tierGateError: async () => null, getUserVerificationLevel: async () => "orb" }));
+vi.mock("@/lib/seed-caps", () => ({ checkSeedCap: async () => ({ allowed: true }), recordSeededEarn: async () => {} }));
+vi.mock("@/lib/campaign-unlock", () => ({ recordCampaignCompletion: async () => ({ counted: false, unlockTx: null }) }));
+vi.mock("@/lib/proof-of-favour", () => ({ recordFavourAttempted: async () => {}, recordFavourCompleted: async () => { h.credits++; }, recordFavourFailed: async () => {}, completionPointsFor: () => 10, streakBonusFor: (s: number) => s }));
+vi.mock("@/lib/completions", () => ({ buildContribution: (c: any) => c, checkCompletedTask: async () => false, claimCompletionSlot: async () => "claimed", recordTaskCompletion: async () => { h.credits++; } }));
+vi.mock("@/lib/escrow", () => ({ releaseEscrow: async () => { h.credits++; return null; }, resolveDon: async () => null }));
+vi.mock("@/lib/xmtp", () => ({ postProofSubmitted: async () => {}, postVerificationResult: async () => {}, postFollowUpQuestion: async (...a: unknown[]) => { h.posted.push(a); }, postSettlementConfirmation: async () => {}, syncAndProcessMessages: async () => {} }));
+vi.mock("@/lib/ai-chat", () => ({ generateFollowUpQuestion: async () => {
+  // The model is slow. Meanwhile the poster declines and Ben takes the favour.
+  if (h.takeOver) storedTask = { ...storedTask, claimant: OTHER, proofSubmissionId: "ps-ben", claimId: "c-ben", verificationResult: null };
+  return "TEST DATA which shelf?";
+} }));
+vi.mock("@/lib/notifications", () => ({ notifyProofSubmitted: async () => {}, notifyVerified: async () => {}, notifyFlagged: async () => {}, notifyPaymentReleased: async () => {} }));
+vi.mock("@/lib/notifications-store", () => ({ addNotification: async () => {} }));
+vi.mock("@/lib/attestation", () => ({ postAttestation: async () => null }));
+vi.mock("@/lib/webhooks", () => ({ fireWebhook: async () => {} }));
+vi.mock("@/lib/sse", () => ({ broadcastEvent: () => {} }));
+vi.mock("@/lib/image-upload", () => ({ uploadProofImage: async () => "https://example.test/p.jpg" }));
+vi.mock("@/lib/track", () => ({ trackEvent: async () => {} }));
+vi.mock("@/lib/referral", () => ({ recordReferralActivation: async () => {} }));
+
+import { POST } from "@/app/api/verify-proof/route";
+import { issueSessionToken, SESSION_COOKIE } from "@/lib/session";
+
+const submit = () =>
+  POST(new Request("http://localhost/api/verify-proof", {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${issueSessionToken(HELPER, Date.now())}` },
+    body: JSON.stringify({ proofConsent: true, taskId: "t1", submitter: HELPER, proofNote: "the shelf is full" }),
+  }) as any);
+
+beforeEach(() => {
+  process.env.SESSION_SECRET = "test-secret";
+  process.env.ANTHROPIC_API_KEY = "test-key";
+  delete process.env.OPENROUTER_API_KEY;
+  h.proofRefused = false; h.posted = []; h.takeOver = false; h.verdictRefused = false; h.completeCalls = []; h.credits = 0;
+  storedTask = {
+    id: "t1", poster: POSTER, claimant: null, category: "social", description: "Check the shelf", location: "Paris",
+    lat: null, lng: null, bountyUsdc: 10, deadline: new Date(Date.now() + 86400000).toISOString(), status: "open",
+    proofImageUrl: null, proofImages: null, proofNote: null, verificationResult: null, attestationTxHash: null,
+    agent: null, aiFollowUp: null, recurring: null, callbackUrl: null, onChainId: null, escrowTxHash: null,
+    claimCode: null, taskType: "standard", rewardType: "points", donOnChainId: null, donStakeTxHash: null,
+    claimantVerification: null, requiresClaim: false, pendingRelease: false, maxCompletions: 1, completionCount: 0,
+    createdAt: new Date().toISOString(),
+  };
+});
+
+
+describe("a delayed AI follow-up reaches only the claim it is about", () => {
+  it("the question is posted when the store accepted it, tagged with Ana's claim", async () => {
+    const res = await submit();
+    expect(res.status).toBe(200);
+    expect(h.posted).toHaveLength(1);
+    expect(h.posted[0]).toContain("c-ana");
+  });
+  it("concurrency: Ben took over while the model was writing, so nothing is posted", async () => {
+    h.takeOver = true;
+    await submit();
+    expect(h.posted).toHaveLength(0);
+    expect(storedTask.aiFollowUp).toBeFalsy();
+  });
+});

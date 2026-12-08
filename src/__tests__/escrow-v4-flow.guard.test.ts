@@ -89,6 +89,12 @@ type StoredTask = Record<string, unknown> & { id: string };
 const tasks = new Map<string, StoredTask>();
 vi.mock("@/lib/store", () => ({
   getTask: async (id: string) => tasks.get(id),
+  lockPaymentClaim: async (id: string, expected: { claimant: string }) => {
+    const t = tasks.get(id);
+    if (!t || t.settlementTx || t.escrowV2RefundTx || String(t.claimant).toLowerCase() !== expected.claimant.toLowerCase()) return null;
+    t.paymentClaim = { claimId: t.claimId ?? null, recipient: t.claimant };
+    return t;
+  },
   listTasks: async () => Array.from(tasks.values()),
   markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string }) => {
     const t = tasks.get(id);

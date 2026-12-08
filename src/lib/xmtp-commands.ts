@@ -218,7 +218,7 @@ async function handleClaim(task: Task, sender: string): Promise<string> {
 
   generateClaimBriefing(updated, updated.agent?.id || undefined)
     .then(async (briefing) => {
-      if (briefing) await postClaimBriefing(updated.id, briefing);
+      if (briefing) await postClaimBriefing(updated.id, updated.claimId ?? null, briefing);
     })
     .catch(console.error);
 

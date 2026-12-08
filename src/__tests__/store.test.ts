@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 const { taskScripts } = await vi.hoisted(async () => await import("./helpers/memory-redis"));
 import { createTask, getTask, listTasks, claimTask, submitProof, completeTask, setFollowUp, resolveFollowUp, posterConfirm } from "@/lib/store";
+import { decidedFrom } from "@/lib/claim-epoch";
+import { getTask as readRowForDecision } from "@/lib/store";
+const decisionFor = async (id: string) => decidedFrom((await readRowForDecision(id))!);
 
 // Mock Redis with an in-memory implementation for tests
 const mockStore = new Map<string, string>();
@@ -241,7 +244,7 @@ describe("completeTask", () => {
       verdict: "pass",
       reasoning: "Photo matches description",
       confidence: 0.92,
-    });
+    }, await decisionFor(task.id));
 
     expect(result!.status).toBe("completed");
     expect(result!.verificationResult!.verdict).toBe("pass");
@@ -263,7 +266,7 @@ describe("completeTask", () => {
       verdict: "fail",
       reasoning: "Photo doesn't match",
       confidence: 0.3,
-    });
+    }, await decisionFor(task.id));
 
     expect(result!.status).toBe("open");
     expect(result!.claimant).toBeNull();
@@ -283,7 +286,7 @@ describe("completeTask", () => {
       Object.assign(raw, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: version });
       mockStore.set(`task:${task.id}`, JSON.stringify(raw));
       await submitProof(task.id, "url", "bad proof");
-      const result = await completeTask(task.id, { verdict: "fail", reasoning: "no", confidence: 0.3 });
+      const result = await completeTask(task.id, { verdict: "fail", reasoning: "no", confidence: 0.3 }, await decisionFor(task.id));
       expect(result!.status).toBe("claimed");
       expect(result!.claimant).toBe("0x244eee7101fee95d5040452d235dea5a5baa786b");
       expect(result!.proofImageUrl).toBeNull();
@@ -299,7 +302,7 @@ describe("completeTask", () => {
     Object.assign(raw, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: 4 });
     mockStore.set(`task:${task.id}`, JSON.stringify(raw));
     await submitProof(task.id, "url", "bad proof");
-    const result = await completeTask(task.id, { verdict: "fail", reasoning: "no", confidence: 0.3 });
+    const result = await completeTask(task.id, { verdict: "fail", reasoning: "no", confidence: 0.3 }, await decisionFor(task.id));
     expect(result!.status).toBe("open");
     expect(result!.claimant).toBeNull();
   });
@@ -324,14 +327,14 @@ describe("a late pass on a multi-reply favour counts one reply and reopens it", 
     } as Parameters<typeof createTask>[0]);
     await claimTask(task.id, "0xRunner");
     await submitProof(task.id, "url", "note");
-    await completeTask(task.id, { verdict: "flag", reasoning: "needs a closer look", confidence: 0.7 });
+    await completeTask(task.id, { verdict: "flag", reasoning: "needs a closer look", confidence: 0.7 }, await decisionFor(task.id));
     return task.id;
   }
 
   it("follow-up pass: the favour goes back to open with one more reply counted", async () => {
     const id = await flaggedMulti(1000);
-    await setFollowUp(id, "Which city is this?", 0.7);
-    const out = await resolveFollowUp(id, { verdict: "pass", reasoning: "answered", confidence: 0.9 });
+    await setFollowUp(id, "Which city is this?", 0.7, await decisionFor(id));
+    const out = await resolveFollowUp(id, { verdict: "pass", reasoning: "answered", confidence: 0.9 }, await decisionFor(id));
     expect(out!.status).toBe("open");
     expect(out!.completionCount).toBe(1);
     expect(out!.claimant).toBeNull();
@@ -343,7 +346,7 @@ describe("a late pass on a multi-reply favour counts one reply and reopens it", 
 
   it("poster approval: same rule", async () => {
     const id = await flaggedMulti(100);
-    const out = await posterConfirm(id, true);
+    const out = await posterConfirm(id, true, await decisionFor(id));
     expect(out!.status).toBe("open");
     expect(out!.completionCount).toBe(1);
     expect(out!.claimant).toBeNull();
@@ -352,7 +355,7 @@ describe("a late pass on a multi-reply favour counts one reply and reopens it", 
 
   it("the last reply slot still completes the favour", async () => {
     const id = await flaggedMulti(1);
-    const out = await posterConfirm(id, true);
+    const out = await posterConfirm(id, true, await decisionFor(id));
     expect(out!.status).toBe("completed");
     expect(out!.claimant).toBe("0xRunner");
   });
@@ -361,11 +364,11 @@ describe("a late pass on a multi-reply favour counts one reply and reopens it", 
     const task = await createTask({ poster: "agent:relay", description: "two replies wanted here", location: "Anywhere", bountyUsdc: 5, deadlineHours: 24, rewardType: "points", maxCompletions: 2 } as Parameters<typeof createTask>[0]);
     await claimTask(task.id, "0xA");
     await submitProof(task.id, "url", "note");
-    await completeTask(task.id, { verdict: "pass", reasoning: "ok", confidence: 0.9 });
+    await completeTask(task.id, { verdict: "pass", reasoning: "ok", confidence: 0.9 }, await decisionFor(task.id));
     await claimTask(task.id, "0xB");
     await submitProof(task.id, "url", "note");
-    await completeTask(task.id, { verdict: "flag", reasoning: "look", confidence: 0.7 });
-    const out = await posterConfirm(task.id, true);
+    await completeTask(task.id, { verdict: "flag", reasoning: "look", confidence: 0.7 }, await decisionFor(task.id));
+    const out = await posterConfirm(task.id, true, await decisionFor(task.id));
     expect(out!.status).toBe("completed");
     expect(out!.completionCount).toBe(2);
   });
@@ -391,7 +394,7 @@ describe("a money favour is a single payout on every pass path, whatever maxComp
     const t = await createTask({ poster: "0xPoster", description: "Deliver the parcel to the front desk", location: "Paris", bountyUsdc: 5, deadlineHours: 24, rewardType: "points", maxCompletions: 5 } as Parameters<typeof createTask>[0]);
     await claimTask(t.id, "0xRunner");
     await submitProof(t.id, "https://blob.example/p.jpg", "left at the desk");
-    if (verdict) await completeTask(t.id, { verdict: "flag", reasoning: "needs a closer look", confidence: 0.7 });
+    if (verdict) await completeTask(t.id, { verdict: "flag", reasoning: "needs a closer look", confidence: 0.7 }, await decisionFor(t.id));
     const raw = JSON.parse(mockStore.get(`task:${t.id}`)!);
     mockStore.set(`task:${t.id}`, JSON.stringify({ ...raw, ...fields }));
     return t.id;
@@ -405,36 +408,36 @@ describe("a money favour is a single payout on every pass path, whatever maxComp
 
   it.each(MONEY)("follow-up pass, %s: completed once, never reopened, the proof and the claimant stay", async (_n, fields) => {
     const id = await flaggedMoney(fields);
-    await setFollowUp(id, "Who signed for it?", 0.7);
-    await resolveFollowUp(id, { verdict: "pass", reasoning: "signed", confidence: 0.9 });
+    await setFollowUp(id, "Who signed for it?", 0.7, await decisionFor(id));
+    await resolveFollowUp(id, { verdict: "pass", reasoning: "signed", confidence: 0.9 }, await decisionFor(id));
     held(await getTask(id));
     expect(mockSets.get(`completed_claimants:${id}`)).toBeUndefined();
   });
 
   it.each(MONEY)("poster or dispute approval, %s: completed once, never reopened", async (_n, fields) => {
     const id = await flaggedMoney(fields);
-    await posterConfirm(id, true);
+    await posterConfirm(id, true, await decisionFor(id));
     held(await getTask(id));
     // And it cannot be approved a second time.
-    expect(await posterConfirm(id, true)).toBeNull();
+    expect(await posterConfirm(id, true, await decisionFor(id))).toBeNull();
   });
 
   it.each(MONEY)("first pass (completeTask), %s: completed once, never reopened", async (_n, fields) => {
     const id = await flaggedMoney(fields, null);
-    await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.95 });
+    await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.95 }, await decisionFor(id));
     held(await getTask(id));
   });
 
   it("a plain points favour with several replies still reopens on all three paths", async () => {
     const a = await flaggedMoney({});
-    await posterConfirm(a, true);
+    await posterConfirm(a, true, await decisionFor(a));
     expect((await getTask(a))!.status).toBe("open");
     const b = await flaggedMoney({});
-    await setFollowUp(b, "q", 0.7);
-    await resolveFollowUp(b, { verdict: "pass", reasoning: "ok", confidence: 0.9 });
+    await setFollowUp(b, "q", 0.7, await decisionFor(b));
+    await resolveFollowUp(b, { verdict: "pass", reasoning: "ok", confidence: 0.9 }, await decisionFor(b));
     expect((await getTask(b))!.status).toBe("open");
     const c = await flaggedMoney({}, null);
-    await completeTask(c, { verdict: "pass", reasoning: "ok", confidence: 0.9 });
+    await completeTask(c, { verdict: "pass", reasoning: "ok", confidence: 0.9 }, await decisionFor(c));
     expect((await getTask(c))!.status).toBe("open");
   });
 });
@@ -444,13 +447,13 @@ describe("a follow-up verdict applies only to a favour that is still claimed", (
     const t = await createTask({ poster: "agent:relay", description: "Photo your first drink of the day", location: "Anywhere", bountyUsdc: 5, deadlineHours: 24, rewardType: "points", maxCompletions: 1000 } as Parameters<typeof createTask>[0]);
     await claimTask(t.id, "0xRunner");
     await submitProof(t.id, "url", "note");
-    await completeTask(t.id, { verdict: "flag", reasoning: "look", confidence: 0.7 });
-    await setFollowUp(t.id, "Which city?", 0.7);
+    await completeTask(t.id, { verdict: "flag", reasoning: "look", confidence: 0.7 }, await decisionFor(t.id));
+    await setFollowUp(t.id, "Which city?", 0.7, await decisionFor(t.id));
     // What the expiry cron or a cancel leaves behind: the status moves, the follow-up stays pending.
     const raw = JSON.parse(mockStore.get(`task:${t.id}`)!);
     mockStore.set(`task:${t.id}`, JSON.stringify({ ...raw, status }));
     const before = mockStore.get(`task:${t.id}`);
-    expect(await resolveFollowUp(t.id, { verdict: "pass", reasoning: "ok", confidence: 0.9 })).toBeNull();
+    expect(await resolveFollowUp(t.id, { verdict: "pass", reasoning: "ok", confidence: 0.9 }, await decisionFor(t.id))).toBeNull();
     expect(mockStore.get(`task:${t.id}`)).toBe(before);
   });
 });
@@ -470,7 +473,7 @@ describe("a bound funded favour stays with its helper on every decline", () => {
     Object.assign(raw, { rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: version });
     mockStore.set(`task:${task.id}`, JSON.stringify(raw));
     await submitProof(task.id, "url", "unclear proof", null, ANA);
-    await completeTask(task.id, { verdict: "flag", reasoning: "unclear", confidence: 0.5 });
+    await completeTask(task.id, { verdict: "flag", reasoning: "unclear", confidence: 0.5 }, await decisionFor(task.id));
     return task.id;
   }
   const kept = (t: any) => {
@@ -484,28 +487,28 @@ describe("a bound funded favour stays with its helper on every decline", () => {
   for (const version of [2, 3]) {
     it(`a failed follow-up keeps the bound claimant, version ${version}`, async () => {
       const id = await flaggedBound(version);
-      await setFollowUp(id, "Which shelf?", 0.5);
-      kept(await resolveFollowUp(id, { verdict: "fail", reasoning: "no", confidence: 0.2 }));
+      await setFollowUp(id, "Which shelf?", 0.5, await decisionFor(id));
+      kept(await resolveFollowUp(id, { verdict: "fail", reasoning: "no", confidence: 0.2 }, await decisionFor(id)));
     });
     it(`a declined flag keeps the bound claimant, version ${version}`, async () => {
       const id = await flaggedBound(version);
-      kept(await posterConfirm(id, false));
+      kept(await posterConfirm(id, false, await decisionFor(id)));
     });
   }
 
   it("after a decline nobody else can take it, and the bound helper can try again and finish", async () => {
     const id = await flaggedBound(3);
-    await posterConfirm(id, false);
+    await posterConfirm(id, false, await decisionFor(id));
     expect(await claimTask(id, BEN)).toBeNull();
     await submitProof(id, "url2", "clear proof", null, ANA);
-    const done = await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.95 });
+    const done = await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.95 }, await decisionFor(id));
     expect(done!.status).toBe("completed");
     expect(done!.claimant).toBe(ANA);
   });
 
   it("FavourPots (version 4) still reopens on a decline: its release pays whoever holds it", async () => {
     const id = await flaggedBound(4);
-    const t = await posterConfirm(id, false);
+    const t = await posterConfirm(id, false, await decisionFor(id));
     expect(t!.status).toBe("open");
     expect(t!.claimant).toBeNull();
   });
@@ -541,9 +544,9 @@ describe("a proof is saved only for the person who holds the favour", () => {
     const t = await createTask({ poster: "p", description: "verdict", location: "x", bountyUsdc: 5, deadlineHours: 1 });
     const saved = await submitProof(t.id, "url", "note", null, ANA);
     const pass = { verdict: "pass" as const, reasoning: "ok", confidence: 0.9 };
-    expect(await completeTask(t.id, pass, { claimant: BEN, proofSubmissionId: saved!.proofSubmissionId! })).toBeNull();
-    expect(await completeTask(t.id, pass, { claimant: ANA, proofSubmissionId: "another-proof" })).toBeNull();
+    expect(await completeTask(t.id, pass, { ...(await decisionFor(t.id)), claimant: BEN, proofSubmissionId: saved!.proofSubmissionId! })).toBeNull();
+    expect(await completeTask(t.id, pass, { ...(await decisionFor(t.id)), claimant: ANA, proofSubmissionId: "another-proof" })).toBeNull();
     expect((await getTask(t.id))!.status).toBe("claimed");
-    expect((await completeTask(t.id, pass, { claimant: ANA, proofSubmissionId: saved!.proofSubmissionId! }))!.status).toBe("completed");
+    expect((await completeTask(t.id, pass, { ...(await decisionFor(t.id)), claimant: ANA, proofSubmissionId: saved!.proofSubmissionId! }))!.status).toBe("completed");
   });
 });

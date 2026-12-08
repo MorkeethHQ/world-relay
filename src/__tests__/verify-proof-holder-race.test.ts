@@ -98,7 +98,7 @@ describe("verify-proof stops when the store refuses the proof or the verdict", (
     h.verdictRefused = true;
     const res = await submit();
     expect(res.status).toBe(409);
-    expect(h.completeCalls).toEqual([{ claimant: HELPER, proofSubmissionId: "ps-1" }]);
+    expect(h.completeCalls).toEqual([{ claimant: HELPER, claimId: null, proofSubmissionId: "ps-1" }]);
     expect(h.credits).toBe(0);
   });
   it("the normal pass still goes through", async () => {

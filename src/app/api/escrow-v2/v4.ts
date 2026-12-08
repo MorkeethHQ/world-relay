@@ -31,7 +31,7 @@ import {
 import { escrowV2DeadlineFor, escrowV2MaxConcurrent, usdToUnits } from "@/lib/escrow-v2";
 import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { USDC_ADDRESS } from "@/lib/contracts";
-import { markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
+import { lockPaymentClaim, markEscrowV2Funded, markEscrowV2Refunded, markEscrowV2Settled } from "@/lib/store";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
 import { recordCompletion, getReputation } from "@/lib/reputation";
 import { recordFavourCompleted, completionPointsFor } from "@/lib/proof-of-favour";
@@ -50,6 +50,8 @@ import type { Task } from "@/lib/types";
  * Same trust model as V2_1: prepare-* only builds; verify-* changes the task only after the chain
  * record AND an event log for this favour id agree.
  */
+
+const stalePayment = "The helper on this favour changed. Reload before paying.";
 
 const isWallet = (a: unknown): a is `0x${string}` => typeof a === "string" && /^0x[0-9a-fA-F]{40}$/.test(a);
 
@@ -252,10 +254,14 @@ export async function handleV4(
       if (!rec || rec.status !== FavourStatus.Funded) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
+      // The payment names this claim's helper, and from now on no decline can
+      // hand the favour to someone else (FAVOUR13 review, finding 2).
+      const locked = await lockPaymentClaim(task.id, { claimant: task.claimant, claimId: task.claimId ?? null });
+      if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       return NextResponse.json({
         rail: FAVOUR_POTS_VERSION,
-        payload: buildReleaseFavourTx(id, task.claimant, address),
-        recipient: task.claimant,
+        payload: buildReleaseFavourTx(id, locked.claimant, address),
+        recipient: locked.claimant,
         amount: rec.amount.toString(),
         feeLine: feeLine(rec.amount, rec.feeBps),
       });
@@ -270,8 +276,10 @@ export async function handleV4(
       if (!rec || rec.status !== FavourStatus.Funded) {
         return NextResponse.json({ error: "Escrow is not in a releasable state" }, { status: 409 });
       }
-      const hash = await serverReleaseFavour(id, task.claimant, address);
-      const updated = await bookRelease(task, hash, id, rec.amount, rec.feeBps);
+      const locked = await lockPaymentClaim(task.id, { claimant: task.claimant, claimId: task.claimId ?? null });
+      if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
+      const hash = await serverReleaseFavour(id, locked.claimant, address);
+      const updated = await bookRelease(locked, hash, id, rec.amount, rec.feeBps);
       return NextResponse.json({ released: !!updated, txHash: hash }, { status: updated ? 200 : 409 });
     }
 

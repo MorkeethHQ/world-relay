@@ -88,9 +88,14 @@ export type Task = {
   claimantVerification?: "orb" | "device" | "wallet" | null;
   // When the current claimant took the favour. Their thread starts here.
   claimedAt?: string | null;
-  // When anyone first took the favour. Messages before it (the creation
-  // briefing, the poster's notes) belong to every claim.
-  firstClaimedAt?: string | null;
+  // ONE CLAIM EPOCH (FAVOUR14). Each claim gets an id. Proofs, decisions,
+  // messages and a prepared payment carry it, and anything naming another
+  // claim is refused. Null when nobody holds the favour, or on a claim made
+  // before this field existed (a legacy claim).
+  claimId?: string | null;
+  // A FavourPots payment the poster started for this claim. While it is set
+  // for the current claim, no decline moves the favour to another helper.
+  paymentClaim?: { claimId: string | null; recipient: string } | null;
   requiresClaim: boolean;
   // Settlement tracking. pendingRelease=true means the proof verified (pass) but
   // the USDC payout has NOT been confirmed on-chain yet — the task is done but not

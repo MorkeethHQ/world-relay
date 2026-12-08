@@ -41,7 +41,7 @@ import { POST as claimRoute } from "@/app/api/tasks/[id]/claim/route";
 import { POST as followupRoute } from "@/app/api/tasks/[id]/followup/route";
 import { issueSessionToken, SESSION_COOKIE } from "@/lib/session";
 import { createTask, getTask } from "@/lib/store";
-import { addMessage } from "@/lib/messages";
+import { addMessage, claimTag } from "@/lib/messages";
 
 const POSTER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CLAIMANT = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -121,11 +121,12 @@ describe("POST /api/tasks/[id]/followup", () => {
     const stored = (await getTask(t.id))!;
     stored.proofImageUrl = "data:image/jpeg;base64,AAAA";
     stored.proofImages = [stored.proofImageUrl];
+    stored.proofSubmissionId = "ps-test";
     stored.aiFollowUp = { question: "TEST DATA: which door?", status: "pending", initialConfidence: 0.4 } as any;
     if (funded) stored.onChainId = 9;
     await mem.current!.client.set(`task:${t.id}`, JSON.stringify(stored));
-    await addMessage(t.id, "relay-bot", "AI FOLLOW-UP: which door?");
-    await addMessage(t.id, CLAIMANT, "the blue one");
+    await addMessage(t.id, "relay-bot", "AI FOLLOW-UP: which door?", claimTag(stored));
+    await addMessage(t.id, CLAIMANT, "the blue one", claimTag(stored));
     return t.id;
   }
 
@@ -190,10 +191,11 @@ describe("claim and follow-up answer with the public task view", () => {
     const stored = (await getTask(id))!;
     stored.proofImageUrl = "data:image/jpeg;base64,AAAA";
     stored.proofImages = [stored.proofImageUrl];
+    stored.proofSubmissionId = "ps-test";
     stored.aiFollowUp = { question: "TEST DATA: which door?", status: "pending", initialConfidence: 0.4 } as any;
     await mem.current!.client.set(`task:${id}`, JSON.stringify(stored));
-    await addMessage(id, "relay-bot", "AI FOLLOW-UP: which door?");
-    await addMessage(id, CLAIMANT, "the blue one");
+    await addMessage(id, "relay-bot", "AI FOLLOW-UP: which door?", claimTag(stored));
+    await addMessage(id, CLAIMANT, "the blue one", claimTag(stored));
     const res = await followup(id, CLAIMANT);
     expect(res.status).toBe(200);
     const text = JSON.stringify(await res.json());

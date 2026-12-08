@@ -9,6 +9,7 @@ import { FAVOUR_POTS_VERSION } from "@/lib/favour-pots";
 import { refundExpiredV4 } from "@/app/api/escrow-v2/v4";
 import { addNotification } from "@/lib/notifications-store";
 import { postToThread } from "@/lib/xmtp";
+import { SHARED } from "@/lib/claim-epoch";
 
 const SEVEN_DAYS = 7 * 24 * 3600_000;
 const FOURTEEN_DAYS = 14 * 24 * 3600_000;
@@ -111,7 +112,7 @@ export async function GET(req: NextRequest) {
           return null;
         });
         if (refundTx) {
-          postToThread(task.id, `Task archived after 14 days with no claims. $${task.bountyUsdc} USDC refunded to creator.`).catch(console.error);
+          postToThread(task.id, SHARED, `Task archived after 14 days with no claims. $${task.bountyUsdc} USDC refunded to creator.`).catch(console.error);
         }
       }
 

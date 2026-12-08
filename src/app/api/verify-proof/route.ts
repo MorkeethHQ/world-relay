@@ -5,6 +5,7 @@ import { ensureCompanyAppeal } from "@/lib/company-appeal";
 import { recordCompanyEvidence, getCompanyCompletion } from "@/lib/company-review";
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, submitProof, completeTask, setAttestationHash, setFollowUp, spawnRecurringTask, markSettled, markSettlementPending } from "@/lib/store";
+import { decidedFrom } from "@/lib/claim-epoch";
 import { verifyProof, verifyProofConsensus, verifyProofStub } from "@/lib/verify-proof";
 import { personTip } from "@/lib/proof-tip";
 import type { ConsensusResult } from "@/lib/verify-proof";
@@ -12,6 +13,7 @@ import { postProofSubmitted, postVerificationResult, postFollowUpQuestion, postS
 import { generateFollowUpQuestion } from "@/lib/ai-chat";
 import { notifyProofSubmitted, notifyVerified, notifyFlagged, notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
+import { claimTag } from "@/lib/claim-epoch";
 import { postAttestation } from "@/lib/attestation";
 import { recordCompletion, recordFailure, getReputation, getTrustScore, getVerificationMultiplier } from "@/lib/reputation";
 import { recordFavourAttempted, recordFavourCompleted, recordFavourFailed, completionPointsFor, streakBonusFor } from "@/lib/proof-of-favour";
@@ -396,9 +398,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Someone else is already working on this", code: "proof_not_saved" }, { status: 409 });
   }
   // The verdict below applies only to this proof, by this person.
-  const checked = submitter && savedProof.proofSubmissionId
-    ? { claimant: submitter, proofSubmissionId: savedProof.proofSubmissionId }
-    : undefined;
+  // It names the claim too (FAVOUR14), and every message about it carries
+  // that claim, so a late write never reaches the next helper's thread.
+  const checked = decidedFrom(savedProof);
+  const claim = claimTag(savedProof);
   trackEvent("proof_submitted", { taskId, submitter: submitter || "", hasImages: proofImageUrls.length > 0, bounty: task.bountyUsdc }).catch(() => {});
   // loop_start counts a favour STARTED, once. /claim already fired it for a
   // task that arrives here as `claimed` (and a failed-proof retry arrives as
@@ -407,7 +410,7 @@ export async function POST(req: NextRequest) {
   if (task.status === "open") {
     trackEvent("loop_start", { taskId, submitter: submitter || "" }).catch(() => {});
   }
-  await postProofSubmitted(taskId, proofNote);
+  await postProofSubmitted(taskId, claim, proofNote);
 
   broadcastEvent("task:proof", {
     taskId,
@@ -546,10 +549,13 @@ export async function POST(req: NextRequest) {
     }).catch(() => null);
 
     if (followUpQ) {
-      await setFollowUp(taskId, followUpQ, result.confidence, checked?.proofSubmissionId);
-      await postFollowUpQuestion(taskId, followUpQ, result.confidence);
+      // Posted only if the store took it: while the model wrote the question,
+      // the poster may have declined and another helper taken the favour
+      // (FAVOUR13 review, finding 5).
+      if (!(await setFollowUp(taskId, followUpQ, result.confidence, checked))) return verdictNotApplied();
+      await postFollowUpQuestion(taskId, claim, followUpQ, result.confidence);
     } else {
-      await postVerificationResult(taskId, result.verdict, result.reasoning, task.bountyUsdc, result.confidence, task.rewardType);
+      await postVerificationResult(taskId, claim, result.verdict, result.reasoning, task.bountyUsdc, result.confidence, task.rewardType);
       notifyFlagged(task.poster, task.description).catch(console.error);
 
       // In-app notification for flagged proof
@@ -567,7 +573,7 @@ export async function POST(req: NextRequest) {
     if (result.verdict === "pass" && task.claimant) {
       trackEvent("loop_complete", { taskId, submitter: task.claimant }).catch(() => {});
     }
-    await postVerificationResult(taskId, result.verdict, result.reasoning, task.bountyUsdc, result.confidence, task.rewardType);
+    await postVerificationResult(taskId, claim, result.verdict, result.reasoning, task.bountyUsdc, result.confidence, task.rewardType);
 
     if (result.verdict === "pass" && task.claimant) {
       notifyVerified(task.claimant, task.bountyUsdc, task.rewardType).catch(console.error);
@@ -794,7 +800,7 @@ export async function POST(req: NextRequest) {
     if (escrowReleaseTxHash) {
       // Payout confirmed on-chain: record the forward tx and clear pending flag.
       await markSettled(taskId, escrowReleaseTxHash).catch(console.error);
-      postSettlementConfirmation(taskId, task.bountyUsdc, escrowReleaseTxHash).catch(console.error);
+      postSettlementConfirmation(taskId, claim, task.bountyUsdc, escrowReleaseTxHash).catch(console.error);
       if (task.claimant) {
         notifyPaymentReleased(task.claimant, task.bountyUsdc).catch(console.error);
         addNotification({
@@ -879,7 +885,7 @@ export async function POST(req: NextRequest) {
     });
     if (donResolveTxHash) {
       const winner = verified ? "runner" : "poster";
-      postSettlementConfirmation(taskId, task.bountyUsdc * 2, donResolveTxHash).catch(console.error);
+      postSettlementConfirmation(taskId, claim, task.bountyUsdc * 2, donResolveTxHash).catch(console.error);
     }
   }
 

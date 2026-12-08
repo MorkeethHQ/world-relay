@@ -307,10 +307,12 @@ export async function POST(req: NextRequest) {
       if (!confirmedTx) {
         return NextResponse.json({ funded: false, error: "Could not corroborate the funding transaction yet — try again shortly" }, { status: 409 });
       }
+      // Written only while the wallet the escrow pays still holds the favour.
       const updated = await markEscrowV2Funded(taskId, {
         contractAddress: address,
         version: ESCROW_V2_VERSION,
         fundTxHash: confirmedTx,
+        boundRecipient: task.claimant,
       });
       trackEvent("escrow_v2_funded", { taskId, bounty: task.bountyUsdc }).catch(() => {});
       addNotification({

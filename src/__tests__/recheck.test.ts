@@ -37,6 +37,9 @@ import { createTask, claimTask, submitProof, completeTask, getTask } from "@/lib
 import { listContributions, checkCompletedTask } from "@/lib/completions";
 import { forgetReputation } from "@/lib/reputation";
 import { recheckThrownProofs, isThrownCheck, recheckSkipReason, recheckJobKey, THROWN_CHECK_TEXT, RECHECK_LOG_KEY, RECHECK_PENDING_KEY, type Verifier } from "@/lib/recheck";
+import { decidedFrom } from "@/lib/claim-epoch";
+import { getTask as readRowForDecision } from "@/lib/store";
+const decisionFor = async (id: string) => decidedFrom((await readRowForDecision(id))!);
 
 const ANA = `0x${"a1".repeat(20)}`;
 const BEN = `0x${"b2".repeat(20)}`;
@@ -47,7 +50,7 @@ async function favour(o: Record<string, unknown> = {}, who = ANA, note = "Night 
   const t = await createTask({ poster: "agent:freshmap", agentId: "freshmap", description: "Which public park or square near you is best, and at what time of day?", location: "Anywhere", bountyUsdc: 18, deadlineHours: 336, rewardType: "points", maxCompletions: 100, category: "review", ...o } as Parameters<typeof createTask>[0]);
   await claimTask(t.id, who, "orb");
   await submitProof(t.id, null, note, null, who, "orb");
-  await completeTask(t.id, verdict);
+  await completeTask(t.id, verdict, await decisionFor(t.id));
   return t.id;
 }
 const snapshot = () => JSON.stringify([[...kv.entries()].filter(([k]) => !k.startsWith("lock:")).sort(), [...sets.entries()].map(([k, v]) => [k, [...v].sort()]).sort(), [...lists.entries()].sort()]);
@@ -275,7 +278,7 @@ describe("a real run", () => {
   it("a photo proof is read from the store and handed to the check as base64", async () => {
     const t = await createTask({ poster: "agent:dropscout", description: "Show us the sky from where you are right now, exactly as it looks.", location: "Anywhere", bountyUsdc: 15, deadlineHours: 336, rewardType: "points", maxCompletions: 100, category: "photo" } as Parameters<typeof createTask>[0]);
     await submitProof(t.id, "data:image/jpeg;base64,/9j/AAAA", "", ["data:image/jpeg;base64,/9j/AAAA", "https://blob.example/p/1.jpg"], ANA, "orb");
-    await completeTask(t.id, THROWN);
+    await completeTask(t.id, THROWN, await decisionFor(t.id));
     const verify = vi.fn(pass);
     const fetchImpl = vi.fn(async () => new Response(new Uint8Array([1, 2, 3]))) as unknown as typeof fetch;
     const [o] = await recheckThrownProofs({ apply: true, verify, now: () => NOW, fetchImpl });
@@ -294,7 +297,7 @@ describe("a real run", () => {
     const mk = async (images: string[]) => {
       const t = await createTask({ poster: "agent:dropscout", description: `Show us the sky, case ${images[0].slice(0, 12)}, exactly as it looks.`, location: "Anywhere", bountyUsdc: 15, deadlineHours: 336, rewardType: "points", maxCompletions: 100, category: "photo" } as Parameters<typeof createTask>[0]);
       await submitProof(t.id, images[0], "", images, BEN, "orb");
-      await completeTask(t.id, THROWN);
+      await completeTask(t.id, THROWN, await decisionFor(t.id));
       return t.id;
     };
     const inline = await mk(["data:image/jpeg;base64,/9j/AAAA"]);

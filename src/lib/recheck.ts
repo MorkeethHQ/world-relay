@@ -257,7 +257,8 @@ async function finish(redis: Store, j: RecheckJournal, now: () => number): Promi
   // for this person's verdict, the write already happened (or the favour moved on
   // by another road, for example it expired); the verdict in the journal stands.
   if (awaitsVerdict(await getTask(id), who)) {
-    await completeTask(id, j.verdict).catch(() => null);
+    // Only onto the proof this job checked (FAVOUR14).
+    await completeTask(id, j.verdict, { claimant: who, claimId: j.task.claimId ?? null, proofSubmissionId: j.task.proofSubmissionId ?? null }).catch(() => null);
     if (awaitsVerdict(await getTask(id), who)) throw new StepError("the verdict was not stored on the favour");
   }
 

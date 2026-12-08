@@ -5,6 +5,7 @@ import { broadcastEvent } from "@/lib/sse";
 import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { postSettlementConfirmation } from "@/lib/xmtp";
+import { claimTag } from "@/lib/claim-epoch";
 import { retryPendingUnlocks } from "@/lib/campaign-unlock";
 
 // Reconciles funded "pass" tasks whose payout never confirmed on-chain.
@@ -61,7 +62,7 @@ export async function GET(req: NextRequest) {
     }
     settled.push(task.id);
 
-    postSettlementConfirmation(task.id, task.bountyUsdc, forwardTx).catch(console.error);
+    postSettlementConfirmation(task.id, claimTag(task), task.bountyUsdc, forwardTx).catch(console.error);
     if (task.claimant) {
       notifyPaymentReleased(task.claimant, task.bountyUsdc).catch(console.error);
       addNotification({

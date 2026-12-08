@@ -11,6 +11,9 @@ const mem = vi.hoisted(() => ({ current: null as ReturnType<typeof import("./hel
 vi.mock("@/lib/redis", () => ({ getRedis: () => mem.current!.client }));
 
 import { createTask, claimTask, submitProof, completeTask, markSettlementPending, resolveFollowUp, setFollowUp, posterConfirm, getTask } from "@/lib/store";
+import { decidedFrom } from "@/lib/claim-epoch";
+import { getTask as readRowForDecision } from "@/lib/store";
+const decisionFor = async (id: string) => decidedFrom((await readRowForDecision(id))!);
 
 const ANA = "0x" + "a1".repeat(20);
 const BEN = "0x" + "b2".repeat(20);
@@ -46,7 +49,7 @@ describe("a transition never writes over a newer row", () => {
       Object.assign(r, { escrowV2RefundTx: "0x" + "ee".repeat(32), status: "expired" });
       await put(id, r);
     };
-    const out = await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.9 }, { claimant: ANA, proofSubmissionId: ps });
+    const out = await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.9 }, { ...(await decisionFor(id)), claimant: ANA, proofSubmissionId: ps });
     expect(out).toBeNull();
     const after = (await getTask(id))!;
     expect(after.escrowV2RefundTx).toBe("0x" + "ee".repeat(32));
@@ -66,13 +69,13 @@ describe("a transition never writes over a newer row", () => {
 
   it("a follow-up verdict on Ana's proof does not land on Ben's later claim (FavourPots)", async () => {
     const { id, ps } = await funded(4);
-    await completeTask(id, { verdict: "flag", reasoning: "unclear", confidence: 0.7 });
-    await setFollowUp(id, "Which shelf?", 0.7);
+    await completeTask(id, { verdict: "flag", reasoning: "unclear", confidence: 0.7 }, await decisionFor(id));
+    await setFollowUp(id, "Which shelf?", 0.7, await decisionFor(id));
     // Meanwhile Ana's proof was declined, and Ben claimed and sent his own proof.
     const r = await row(id);
     Object.assign(r, { claimant: BEN, proofSubmissionId: "ben-proof", proofNote: "TEST DATA ben", verificationResult: { verdict: "flag", reasoning: "x", confidence: 0.7 } });
     await put(id, r);
-    const out = await resolveFollowUp(id, { verdict: "pass", reasoning: "ok", confidence: 0.9 }, { claimant: ANA, proofSubmissionId: ps });
+    const out = await resolveFollowUp(id, { verdict: "pass", reasoning: "ok", confidence: 0.9 }, { ...(await decisionFor(id)), claimant: ANA, proofSubmissionId: ps });
     expect(out).toBeNull();
     const after = (await getTask(id))!;
     expect(after.status).toBe("claimed");
@@ -85,23 +88,23 @@ describe("review state belongs to one proof, and a late pass takes its slot firs
   it("a new proof drops the old flag and follow-up, and a stale question is refused", async () => {
     const t = await createTask({ poster: "p", description: "TEST DATA", location: "x", bountyUsdc: 5, deadlineHours: 1, rewardType: "points" } as any);
     const first = await submitProof(t.id, "url", "first", null, ANA);
-    await completeTask(t.id, { verdict: "flag", reasoning: "unclear", confidence: 0.7 });
-    await setFollowUp(t.id, "Which shelf?", 0.7);
+    await completeTask(t.id, { verdict: "flag", reasoning: "unclear", confidence: 0.7 }, await decisionFor(t.id));
+    await setFollowUp(t.id, "Which shelf?", 0.7, await decisionFor(t.id));
     const second = await submitProof(t.id, "url2", "second", null, ANA);
     expect(second!.verificationResult).toBeNull();
     expect(second!.aiFollowUp).toBeNull();
-    expect(await setFollowUp(t.id, "Old question", 0.7, first!.proofSubmissionId!)).toBeNull();
+    expect(await setFollowUp(t.id, "Old question", 0.7, { ...(await decisionFor(t.id)), proofSubmissionId: first!.proofSubmissionId! })).toBeNull();
     expect((await getTask(t.id))!.aiFollowUp).toBeNull();
   });
 
   it("if the completer slot cannot be written, the late pass is not committed", async () => {
     const t = await createTask({ poster: "p", description: "TEST DATA multi", location: "x", bountyUsdc: 5, deadlineHours: 1, rewardType: "points", maxCompletions: 10 } as any);
     await submitProof(t.id, "url", "answer", null, ANA);
-    await completeTask(t.id, { verdict: "flag", reasoning: "unclear", confidence: 0.5 });
+    await completeTask(t.id, { verdict: "flag", reasoning: "unclear", confidence: 0.5 }, await decisionFor(t.id));
     const c = mem.current!.client as any;
     const sadd = c.sadd;
     c.sadd = async (k: string, m: string) => { if (k.includes("completed")) throw new Error("TEST DATA: slot write failed"); return sadd(k, m); };
-    await expect(posterConfirm(t.id, true)).rejects.toThrow();
+    await expect(posterConfirm(t.id, true, await decisionFor(t.id))).rejects.toThrow();
     c.sadd = sadd;
     const after = (await getTask(t.id))!;
     expect(after.status).toBe("claimed");

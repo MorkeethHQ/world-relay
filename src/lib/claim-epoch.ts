@@ -1,0 +1,26 @@
+import type { Task } from "./types";
+
+// ONE CLAIM EPOCH (FAVOUR14, 8 Dec 2026). The proof a caller looked at: its
+// holder, the claim it was made in, and its id. A decision, verdict or
+// follow-up carries it, and the store applies it only while all three are
+// still the ones on the row. Kept out of store.ts so routes can build one
+// without importing storage.
+export type DecidedProof = { claimant: string | null; claimId: string | null; proofSubmissionId: string | null };
+
+export function decidedFrom(task: Pick<Task, "claimant" | "claimId" | "proofSubmissionId">): DecidedProof {
+  return { claimant: task.claimant, claimId: task.claimId ?? null, proofSubmissionId: task.proofSubmissionId ?? null };
+}
+
+// What a message writer passes (lib/messages): the claim the message is about,
+// SHARED, or null for a legacy claim with no id. Always taken from the row the
+// writer read when it decided to write, never looked up at write time: a late
+// write must land in the claim it was about, not in whoever holds the favour by then.
+export type ClaimTag = string | null;
+export const SHARED = "shared";
+
+// The tag for a message about the row as read: the claim held, or SHARED when
+// nobody holds the favour (the creation briefing, a poster note while open).
+export function claimTag(task: Pick<Task, "claimant" | "claimId">): ClaimTag {
+  if (!task.claimant) return SHARED;
+  return task.claimId ?? null;
+}

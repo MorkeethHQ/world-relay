@@ -2,7 +2,8 @@ import { campaignIntakePaused } from "@/lib/contribution-responses";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
 import { toApiTask } from "@/lib/task-serializer";
 import { NextRequest, NextResponse } from "next/server";
-import { claimTask, getTask } from "@/lib/store";
+import { claimTask, getTask, boundEscrowOpen } from "@/lib/store";
+import { getEscrowV2Record } from "@/lib/escrow-v2";
 import { postClaimNotification, postClaimBriefing, syncAndProcessMessages } from "@/lib/xmtp";
 import { generateClaimBriefing } from "@/lib/ai-chat";
 import { notifyTaskClaimed } from "@/lib/notifications";
@@ -136,10 +137,29 @@ export async function POST(
     return NextResponse.json({ error: "Daily limit reached", message: seedCap.message }, { status: 403 });
   }
 
+  // A funded v2/v3 escrow pays only the wallet bound when it was funded. An
+  // older reopen could leave such a favour open; only that wallet may take it
+  // (FAVOUR13 review, finding 3). The chain says who it is; a failed read refuses.
+  let boundPayee: string | null = null;
+  if (boundEscrowOpen(task)) {
+    const record = await getEscrowV2Record(id, task.escrowV2Address as `0x${string}`).catch(() => null);
+    if (!record) {
+      return NextResponse.json({ error: "Could not check this favour's payment. Try again shortly." }, { status: 503 });
+    }
+    if (record.recipient.toLowerCase() !== claimant.toLowerCase()) {
+      return NextResponse.json({
+        error: "Payment locked to another helper",
+        message: "This favour's payment is locked to the helper who first took it. It cannot pay anyone else.",
+      }, { status: 409 });
+    }
+    boundPayee = record.recipient;
+  }
+
   const updated = await claimTask(
     id,
     claimant,
     userLevel as "orb" | "device" | "wallet",
+    { boundPayee },
   );
   if (!updated) {
     return NextResponse.json({ error: "Cannot claim task" }, { status: 400 });
@@ -163,7 +183,7 @@ export async function POST(
   recordFavourClaimed(claimant).catch(console.error);
 
   generateClaimBriefing(updated, updated.agent?.id || undefined).then(async (briefing) => {
-    if (briefing) await postClaimBriefing(updated.id, briefing);
+    if (briefing) await postClaimBriefing(updated.id, updated.claimId ?? null, briefing);
   }).catch(console.error);
 
   broadcastEvent("task:claimed", {

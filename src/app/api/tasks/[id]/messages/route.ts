@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { addMessage, threadFor } from "@/lib/messages";
+import { claimTag } from "@/lib/claim-epoch";
 import { getTask } from "@/lib/store";
 import { postUserMessage } from "@/lib/xmtp";
 import { processIncomingMessage } from "@/lib/xmtp-commands";
@@ -76,12 +77,15 @@ export async function POST(
     return NextResponse.json({ error: "Not a participant" }, { status: 403 });
   }
 
-  await postUserMessage(id, sender, text);
+  // The claim this request was authorised against. A message that lands after
+  // the claim ended stays in that claim's thread (FAVOUR14).
+  const claim = claimTag(task);
+  await postUserMessage(id, claim, sender, text);
 
   // Check if the message is a command and respond inline
   const botResponse = await processIncomingMessage(id, sender, text);
   if (botResponse) {
-    await addMessage(id, "relay-bot", botResponse);
+    await addMessage(id, "relay-bot", botResponse, claim);
   }
 
   return NextResponse.json({ messages: await threadFor(task, sender) });

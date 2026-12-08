@@ -77,7 +77,7 @@ export async function recordCompanyEvidence(id: string, result: CampaignResult, 
       task.completionCount = (task.completionCount || 0) + 1;
       task.status = !isSinglePayout(task) && task.completionCount < task.maxCompletions ? 'open' : 'completed';
     } else task.status = 'open';
-    if (task.status === 'open') Object.assign(task, { claimant: null, claimantVerification: null, proofImageUrl: null, proofImages: null, proofNote: null, verificationResult: null });
+    if (task.status === 'open') { Object.assign(task, { claimant: null, claimantVerification: null, proofImageUrl: null, proofImages: null, proofNote: null, verificationResult: null, claimId: null, paymentClaim: null }); delete task.proofSubmissionId; }
     const keys = [`company:evidence-registration:${evidence.id}`, `task:${result.taskId}`, `${EVIDENCE_PREFIX}${id}`, `completed_claimants:${result.taskId}`, `failed_claimants:${result.taskId}`];
     const args: (string | number)[] = [JSON.stringify(evidence), JSON.stringify(task), snapshot.hash, contributorWallet.toLowerCase(), result.verdict];
     if (result.verdict === 'pass') return withPreparedPointsAward(original.claimant!, async p => {

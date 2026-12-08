@@ -1,6 +1,7 @@
 import { recordCompanyAppealVote } from "@/lib/company-appeal";
 import { NextRequest, NextResponse } from "next/server";
 import { listTasks, getTask, posterConfirm } from "@/lib/store";
+import { decidedFrom } from "@/lib/claim-epoch";
 import { recordLatePassHistory } from "@/lib/completions";
 import { getCardAnswer } from "@/lib/jury";
 import { issueAppealDeck, recordAppealVote, getJudgeStats, isQualifiedJudge } from "@/lib/jury-appeal";
@@ -77,7 +78,7 @@ export async function POST(req: NextRequest) {
   // already refused every favour with money on it. No credit is written here:
   // the points were written once, inside recordAppealVote.
   if (result.counted && result.outcome !== "pending") {
-    const settled = await posterConfirm(task.id, result.outcome === "cleared").catch(() => null);
+    const settled = await posterConfirm(task.id, result.outcome === "cleared", decidedFrom(task)).catch(() => null);
     if (settled && result.outcome === "cleared") await recordLatePassHistory(task).catch(console.error);
   }
   trackEvent("jury_appeal_vote", { counted: result.counted, outcome: result.outcome }).catch(() => {});

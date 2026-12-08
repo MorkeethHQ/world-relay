@@ -121,7 +121,7 @@ export async function recordCompanyAppealVote(judge: string, id: string, real: b
         next.status = next.completionCount < next.maxCompletions ? "open" : "completed";
       } else if (c.outcome === "upheld") next.status = "open";
       if (c.outcome !== "pending" && next.status === "open") {
-        next.claimant = null; next.claimantVerification = null; next.proofImageUrl = null; next.proofImages = null; next.proofNote = null; next.verificationResult = null; next.aiFollowUp = null;
+        next.claimant = null; next.claimantVerification = null; next.proofImageUrl = null; next.proofImages = null; next.proofNote = null; next.verificationResult = null; next.aiFollowUp = null; next.claimId = null; next.paymentClaim = null; delete next.proofSubmissionId;
       }
       // AI's recorded flag stays a flag on a completed task. Human approval is
       // separate, never relabelled as an AI pass or fed into its graded deck.

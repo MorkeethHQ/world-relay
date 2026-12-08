@@ -44,6 +44,7 @@ import { createHash } from "crypto";
 import type { Task } from "./types";
 import { getRedis } from "./redis";
 import { getTask, listTasks, saveWelcomeInstance, posterConfirm } from "./store";
+import { decidedFrom } from "./claim-epoch";
 import { completionPointsFor, creditCompletionStrict } from "./proof-of-favour";
 import { buildContribution, completedClaimantsKey, contributionsKey, CONTRIBUTIONS_MAX } from "./completions";
 import { appealOutcome, getJudgeStats, isQualifiedJudge } from "./jury-appeal";
@@ -322,6 +323,8 @@ export async function recordHouseReviewVote(
         t.proofNote = null;
         t.verificationResult = null;
         t.aiFollowUp = null;
+        t.claimId = null;
+        delete t.proofSubmissionId;
         t.welcomeReviewNote = { outcome: "upheld", at, reasons };
       }
       await saveWelcomeInstance(t);
@@ -332,7 +335,7 @@ export async function recordHouseReviewVote(
       // row that is no longer claimed and flagged, and a money favour. A person
       // who already held the step is not counted a second time: their proof is
       // released without a reply being added.
-      await posterConfirm(t.id, outcome === "cleared" && credited);
+      await posterConfirm(t.id, outcome === "cleared" && credited, decidedFrom(t));
     }
 
     // 5. ONLY NOW is the case resolved and out of the queue.

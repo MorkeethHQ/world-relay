@@ -63,6 +63,9 @@ import { listContributions } from "@/lib/completions";
 import { POST as followup } from "@/app/api/tasks/[id]/followup/route";
 import { POST as confirm } from "@/app/api/tasks/[id]/confirm/route";
 import { POST as dispute } from "@/app/api/tasks/[id]/dispute/route";
+import { decidedFrom } from "@/lib/claim-epoch";
+import { getTask as readRowForDecision } from "@/lib/store";
+const decisionFor = async (id: string) => decidedFrom((await readRowForDecision(id))!);
 
 const ANA = "0xAna0000000000000000000000000000000000001";
 const POSTER = "0xPoster00000000000000000000000000000000ff";
@@ -72,7 +75,7 @@ async function flagged(o: Record<string, unknown> = {}): Promise<string> {
   const t = await createTask({ poster: POSTER, description: "Photo your first drink of the day and tell us your city", location: "Anywhere", bountyUsdc: 12, deadlineHours: 48, rewardType: "points", maxCompletions: 100, category: "photo", ...o } as Parameters<typeof createTask>[0]);
   await claimTask(t.id, ANA, "orb");
   await submitProof(t.id, IMG, "coffee, on the balcony", [IMG], ANA, "orb");
-  await completeTask(t.id, { verdict: "flag", reasoning: "City not stated.", confidence: 0.7 });
+  await completeTask(t.id, { verdict: "flag", reasoning: "City not stated.", confidence: 0.7 }, await decisionFor(t.id));
   return t.id;
 }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -89,7 +92,7 @@ beforeEach(() => {
 describe("a late pass writes the person's History row", () => {
   it("follow-up pass: one row with the favour, the points and the proof", async () => {
     const id = await flagged();
-    await setFollowUp(id, "Which city are you in?", 0.7);
+    await setFollowUp(id, "Which city are you in?", 0.7, await decisionFor(id));
     const res = await call(followup, id);
     expect(res.status).toBe(200);
     const rows = await listContributions(ANA);
@@ -102,7 +105,7 @@ describe("a late pass writes the person's History row", () => {
   it("follow-up that does not pass writes no row", async () => {
     for (const verdict of ["flag", "fail"] as const) {
       const id = await flagged();
-      await setFollowUp(id, "Which city are you in?", 0.7);
+      await setFollowUp(id, "Which city are you in?", 0.7, await decisionFor(id));
       model.followUp = { verdict, reasoning: "Still unclear.", confidence: 0.4 };
       expect((await call(followup, id)).status).toBe(200);
     }
@@ -161,7 +164,7 @@ describe("a late pass writes the person's History row", () => {
 
   it("a follow-up answer on a favour that is no longer claimed is refused before the model, with no credit", async () => {
     const id = await flagged();
-    await setFollowUp(id, "Which city are you in?", 0.7);
+    await setFollowUp(id, "Which city are you in?", 0.7, await decisionFor(id));
     const raw = JSON.parse(kv.get(`task:${id}`)!);
     kv.set(`task:${id}`, JSON.stringify({ ...raw, status: "expired" }));
     const res = await call(followup, id);
@@ -173,7 +176,7 @@ describe("a late pass writes the person's History row", () => {
 
   it.each([["follow-up", followup], ["dispute", dispute]] as const)("%s: if the favour expires while the model is deciding, nothing is credited", async (name, handler) => {
     const id = await flagged();
-    if (name === "follow-up") await setFollowUp(id, "Which city are you in?", 0.7);
+    if (name === "follow-up") await setFollowUp(id, "Which city are you in?", 0.7, await decisionFor(id));
     model.during = () => { const raw = JSON.parse(kv.get(`task:${id}`)!); kv.set(`task:${id}`, JSON.stringify({ ...raw, status: "expired" })); };
     const res = await call(handler, id, { poster: POSTER });
     expect(res.status).toBe(409);
@@ -197,7 +200,7 @@ describe("a late pass writes the person's History row", () => {
   // FAVOUR13 cold review round 2, finding 10. An outage used up the follow-up.
   it("follow-up: an outage applies nothing and the follow-up stays pending", async () => {
     const id = await flagged();
-    await setFollowUp(id, "Which city are you in?", 0.7);
+    await setFollowUp(id, "Which city are you in?", 0.7, await decisionFor(id));
     const before = kv.get(`task:${id}`);
     model.followUp = { verdict: "flag", reasoning: "AI unavailable", confidence: 0, unavailable: true } as any;
     const res = await call(followup, id, { poster: POSTER });
@@ -213,7 +216,7 @@ describe("a late pass writes the person's History row", () => {
     const id = await flagged({ maxCompletions: 1 });
     const raw = JSON.parse(kv.get(`task:${id}`)!);
     kv.set(`task:${id}`, JSON.stringify({ ...raw, rewardType: "usdc-v2", escrowTxHash: "0x" + "ab".repeat(32), escrowV2Address: "0x" + "cd".repeat(20), escrowV2Version: 4 }));
-    if (name === "follow-up") await setFollowUp(id, "Which city are you in?", 0.7);
+    if (name === "follow-up") await setFollowUp(id, "Which city are you in?", 0.7, await decisionFor(id));
     expect((await call(handler, id, { poster: POSTER })).status).toBe(200);
     expect(rep.recordCompletion).toHaveBeenCalled();
     for (const c of rep.recordCompletion.mock.calls as unknown[][]) expect(c[4]).toBe(false);

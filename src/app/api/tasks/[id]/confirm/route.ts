@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, posterConfirm } from "@/lib/store";
+import { decidedFrom } from "@/lib/claim-epoch";
+import { claimTag } from "@/lib/claim-epoch";
 import { addressMatches, getAuthedAddress } from "@/lib/session";
 import { postVerificationResult } from "@/lib/xmtp";
 import { fireWebhook } from "@/lib/webhooks";
@@ -50,13 +52,15 @@ export async function POST(
     }, { status: 400 });
   }
 
-  const updated = await posterConfirm(id, approved);
+  // Only onto the proof this request read (FAVOUR14). The page sends no proof
+  // token, so this guards the request's own window, not the page's.
+  const updated = await posterConfirm(id, approved, decidedFrom(task));
   if (!updated) {
     return NextResponse.json({ error: "Task not in flagged state" }, { status: 400 });
   }
 
   if (approved) {
-    await postVerificationResult(id, "pass", "Poster confirmed proof manually", task.bountyUsdc, undefined, task.rewardType);
+    await postVerificationResult(id, claimTag(task), "pass", "Poster confirmed proof manually", task.bountyUsdc, undefined, task.rewardType);
 
     // Points-only path (funded tasks were rejected above). Credit the runner's
     // reputation + points; the direct verify and followup/dispute paths also
@@ -84,7 +88,7 @@ export async function POST(
       }).catch(console.error);
     }
   } else {
-    await postVerificationResult(id, "fail", "Poster rejected proof", task.bountyUsdc, undefined, task.rewardType);
+    await postVerificationResult(id, claimTag(task), "fail", "Poster rejected proof", task.bountyUsdc, undefined, task.rewardType);
   }
 
   // Fire webhook callback if registered

@@ -5,6 +5,7 @@ import { completedClaimantsKey } from "./completions";
 import { getAgent } from "./agents";
 import { recordFundingReward } from "./proof-of-favour";
 import { CUSTODY_RETIRED } from "./custody";
+import type { DecidedProof } from "./claim-epoch";
 export type { Task, TaskStatus, TaskCategory };
 
 const TASK_PREFIX = "task:";
@@ -386,6 +387,9 @@ export async function claimTask(
   id: string,
   claimant: string,
   verificationLevel?: "orb" | "device" | "wallet" | null,
+  // The wallet a bound v2/v3 escrow on this row pays, read from the chain by
+  // the caller. Without it a funded bound row refuses every claim.
+  opts?: { boundPayee?: string | null },
 ): Promise<Task | null> {
   const redis = getRedis();
   if (!redis) return null;
@@ -400,11 +404,8 @@ export async function claimTask(
       if (task.poster === claimant) return false;
       // Reject if this claimant previously failed verification on this task
       if (await redis.sismember(`failed_claimants:${id}`, claimant)) return false;
-      task.claimant = claimant;
-      task.status = "claimed";
-      task.claimantVerification = verificationLevel ?? null;
-      task.claimedAt = new Date().toISOString();
-      task.firstClaimedAt ??= task.claimedAt;
+      if (!canPayClaimant(task, claimant, opts?.boundPayee)) return false;
+      startClaim(task, claimant, verificationLevel);
       return true;
     });
   } finally {
@@ -416,13 +417,55 @@ function sameHolder(a: string | null | undefined, b: string | null | undefined):
   return !!a && !!b && a.toLowerCase() === b.toLowerCase();
 }
 
+// A new claim: a new claim id. Everything an earlier claim left on the row
+// (a proof id, a follow-up, a prepared payment) is not carried over.
+function startClaim(task: Task, claimant: string, verificationLevel?: "orb" | "device" | "wallet" | null): void {
+  task.claimant = claimant;
+  task.status = "claimed";
+  task.claimantVerification = verificationLevel ?? null;
+  task.claimedAt = new Date().toISOString();
+  task.claimId = crypto.randomUUID();
+  task.proofSubmissionId = undefined;
+  task.aiFollowUp = null;
+  task.paymentClaim = null;
+}
+
+// The favour goes back on the board with nobody holding it. The claim ends.
+function endClaim(task: Task): void {
+  task.status = "open";
+  task.claimant = null;
+  task.claimantVerification = null;
+  task.proofImageUrl = null;
+  task.proofImages = null;
+  task.proofNote = null;
+  task.verificationResult = null;
+  task.aiFollowUp = null;
+  task.proofSubmissionId = undefined;
+  task.claimId = null;
+  task.paymentClaim = null;
+}
+
+// A funded v2/v3 escrow pays the wallet bound at fund time and nobody else.
+// A row reopened by older code (before 58a1561) can sit open with that money
+// on it. A claim is allowed only by the wallet the contract pays, as read from
+// the chain by the caller (FAVOUR13 review, finding 3).
+export function boundEscrowOpen(task: Task): boolean {
+  return task.rewardType === "usdc-v2" && !!task.escrowTxHash && !!task.escrowV2Address &&
+    (task.escrowV2Version === 2 || task.escrowV2Version === 3) &&
+    !task.settlementTx && !task.escrowV2RefundTx;
+}
+function canPayClaimant(task: Task, claimant: string, boundPayee: string | null | undefined): boolean {
+  return !boundEscrowOpen(task) || sameHolder(claimant, boundPayee);
+}
+
 export async function submitProof(
   id: string,
   proofImageUrl: string | null,
   proofNote: string | null,
   proofImages?: string[] | null,
   submitter?: string | null,
-  verificationLevel?: "orb" | "device" | "wallet" | null
+  verificationLevel?: "orb" | "device" | "wallet" | null,
+  opts?: { boundPayee?: string | null },
 ): Promise<Task | null> {
   const redis = getRedis();
   // The same lock as claimTask (FAVOUR12 round 2, finding 1). Each writes the
@@ -448,11 +491,8 @@ export async function submitProof(
         // the XMTP flow requires a prior CLAIM). Without one there is no claimant
         // to verify or pay, so reject rather than orphan the proof.
         if (!submitter) return false;
-        task.claimant = submitter;
-        task.status = "claimed";
-        task.claimantVerification = verificationLevel ?? null;
-        task.claimedAt = new Date().toISOString();
-      task.firstClaimedAt ??= task.claimedAt;
+        if (!canPayClaimant(task, submitter, opts?.boundPayee)) return false;
+        startClaim(task, submitter, verificationLevel);
       }
       // A new proof starts with no verdict and no follow-up: the old flag and
       // question were about the previous proof (FAVOUR13 round 2, finding 4).
@@ -482,12 +522,8 @@ export async function releaseUncheckedProof(id: string, submitter: string | null
     if (task.rewardType !== "points" || task.onChainId != null || !!task.escrowTxHash || task.donOnChainId != null || !!task.escrowV2Address) return false;
     if (!submitter || task.claimant?.toLowerCase() !== submitter.toLowerCase()) return false;
     if (wasOpen) {
-      task.status = "open";
-      task.claimant = null;
-      task.claimantVerification = null;
-      task.proofImageUrl = null;
-      task.proofImages = null;
-      task.proofNote = null;
+      endClaim(task);
+      return true;
     }
     task.verificationResult = null;
     task.aiFollowUp = null;
@@ -522,36 +558,24 @@ export async function completeTask(
   result: { verdict: "pass" | "flag" | "fail"; reasoning: string; confidence: number },
   // verify-proof passes the proof it checked. The verdict applies only if that
   // proof, by that person, is still the one on a claimed favour.
-  checked?: { claimant: string; proofSubmissionId: string },
+  checked: DecidedProof,
 ): Promise<Task | null> {
   return mutateTask(id, (task) => {
-    if (checked && (task.status !== "claimed" || !sameHolder(task.claimant, checked.claimant) || task.proofSubmissionId !== checked.proofSubmissionId)) return false;
+    if (task.status !== "claimed" || !sameProof(task, checked)) return false;
     task.verificationResult = result;
     if (result.verdict === "pass") {
       task.completionCount = (task.completionCount || 0) + 1;
       if (!isSinglePayout(task) && task.completionCount < task.maxCompletions) {
-        task.status = "open";
-        task.claimant = null;
-        task.claimantVerification = null;
-        task.proofImageUrl = null;
-        task.proofImages = null;
-        task.proofNote = null;
-        task.verificationResult = null;
+        endClaim(task);
       } else {
         task.status = "completed";
       }
-    } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
+    } else if (result.verdict === "fail" && claimLocked(task)) {
       keepBoundClaimant(task);
     } else if (result.verdict === "fail") {
       // Track the failed claimant before clearing (written after the commit)
       const failed = task.claimant;
-      task.status = "open";
-      task.claimant = null;
-      task.claimantVerification = null;
-      task.proofImageUrl = null;
-      task.proofImages = null;
-      task.proofNote = null;
-      task.verificationResult = null;
+      endClaim(task);
       // Written after the commit. A failure here only lets this person try again,
       // so it is logged and never turns a stored verdict into an error.
       if (failed) return { after: () => getRedis()!.sadd(`failed_claimants:${id}`, failed).catch((err) => console.error(`[Store] failed claimant not recorded on ${id}:`, err)) };
@@ -566,12 +590,27 @@ export async function completeTask(
 // check, a failed follow-up, a poster or mediator decline) keeps the bound
 // claimant and clears the proof, and they may try again. The poster's refund
 // after the deadline is unchanged (FAVOUR12 round 2, finding 2).
+// The declined proof's id goes too (FAVOUR13 review, finding 1): an in-flight
+// follow-up or decision names that id, and must find nothing to act on.
 function keepBoundClaimant(task: Task): void {
   task.status = "claimed";
   task.proofImageUrl = null;
   task.proofImages = null;
   task.proofNote = null;
   task.verificationResult = null;
+  task.aiFollowUp = null;
+  task.proofSubmissionId = undefined;
+}
+
+// The helper cannot be replaced: a bound escrow pays only them, or the poster
+// started a FavourPots payment to them for this claim (finding 2).
+function claimLocked(task: Task): boolean {
+  return boundEscrowHeld(task) || paymentStarted(task);
+}
+function paymentStarted(task: Task): boolean {
+  const p = task.paymentClaim;
+  return !!p && sameHolder(p.recipient, task.claimant) && (p.claimId ?? null) === (task.claimId ?? null) &&
+    !task.settlementTx && !task.escrowV2RefundTx;
 }
 
 // A usdc-v2 favour funded on a bound-recipient rail (versions 2 and 3, the same
@@ -619,19 +658,35 @@ export async function markSettled(id: string, forwardTx: string): Promise<Task |
 
 export async function markEscrowV2Funded(
   id: string,
-  info: { contractAddress: string; version: number; fundTxHash: string }
+  // On a bound rail (v2/v3): the wallet the contract pays. The record is written
+  // only while that wallet still holds the favour.
+  info: { contractAddress: string; version: number; fundTxHash: string; boundRecipient?: string }
 ): Promise<Task | null> {
   let already: Task | null = null;
   const task = await mutateTask(id, (row) => {
     if (row.rewardType !== "usdc-v2") return false;
     // Idempotent: a second verified fund report for the same task changes nothing.
     if (row.escrowTxHash && row.escrowV2Address) { already = row; return false; }
+    if (info.boundRecipient !== undefined && !sameHolder(row.claimant, info.boundRecipient)) return false;
     row.escrowTxHash = info.fundTxHash;
     row.escrowV2Address = info.contractAddress;
     row.escrowV2Version = info.version;
     return true;
   });
   return task ?? already;
+}
+
+// FavourPots: the poster starts paying the helper who holds the favour now.
+// Written only if that helper and claim are still the ones on the row; from
+// then on no decline moves the favour to anyone else (FAVOUR13 review,
+// finding 2). Returns the row the payment must name, or null.
+export async function lockPaymentClaim(id: string, expected: { claimant: string; claimId: string | null }): Promise<Task | null> {
+  return mutateTask(id, (task) => {
+    if (task.settlementTx || task.escrowV2RefundTx) return false;
+    if (!sameHolder(task.claimant, expected.claimant) || (task.claimId ?? null) !== (expected.claimId ?? null)) return false;
+    task.paymentClaim = { claimId: task.claimId ?? null, recipient: task.claimant! };
+    return true;
+  });
 }
 
 export async function markEscrowV2Settled(
@@ -760,14 +815,7 @@ function settleLatePass(task: Task): string | null {
     task.status = "completed";
     return completer;
   }
-  task.status = "open";
-  task.claimant = null;
-  task.claimantVerification = null;
-  task.proofImageUrl = null;
-  task.proofImages = null;
-  task.proofNote = null;
-  task.verificationResult = null;
-  task.aiFollowUp = null;
+  endClaim(task);
   return completer;
 }
 
@@ -781,13 +829,19 @@ async function takeCompleterSlot(taskId: string, completer: string | null): Prom
 // given, the decision applies only if that proof is still the one on the row:
 // a reject and a new claim in between must not hand this decision to the next
 // helper (FAVOUR12 round 3, finding 3).
-export type DecidedProof = { claimant: string | null; proofSubmissionId: string | null };
-function sameProof(task: Task, decided?: DecidedProof): boolean {
-  if (!decided) return true;
-  return sameHolder(task.claimant, decided.claimant) && (task.proofSubmissionId ?? null) === (decided.proofSubmissionId ?? null);
+// Since FAVOUR14 it also names the claim (lib/claim-epoch.ts). A row with a
+// claim id always has a proof id while a proof is on it, so null matches null
+// only on a legacy claim.
+export type { DecidedProof };
+function sameProof(task: Task, decided: DecidedProof): boolean {
+  const proof = task.proofSubmissionId ?? null;
+  return sameHolder(task.claimant, decided.claimant) &&
+    (task.claimId ?? null) === (decided.claimId ?? null) &&
+    proof === (decided.proofSubmissionId ?? null) &&
+    (proof !== null || !task.claimId);
 }
 
-export async function posterConfirm(id: string, approved: boolean, decided?: DecidedProof): Promise<Task | null> {
+export async function posterConfirm(id: string, approved: boolean, decided: DecidedProof): Promise<Task | null> {
   return mutateTask(id, async (task) => {
     if (task.companyCampaignId || task.verificationResult?.verdict !== "flag") return false;
 
@@ -799,26 +853,20 @@ export async function posterConfirm(id: string, approved: boolean, decided?: Dec
 
     if (approved) {
       await takeCompleterSlot(task.id, settleLatePass(task));
-    } else if (boundEscrowHeld(task)) {
+    } else if (claimLocked(task)) {
       keepBoundClaimant(task);
     } else {
-      task.status = "open";
-      task.claimant = null;
-      task.claimantVerification = null;
-      task.proofImageUrl = null;
-      task.proofImages = null;
-      task.proofNote = null;
-      task.verificationResult = null;
+      endClaim(task);
     }
     task.aiFollowUp = null;
     return true;
   });
 }
 
-export async function setFollowUp(id: string, question: string, confidence: number, proofSubmissionId?: string): Promise<Task | null> {
+export async function setFollowUp(id: string, question: string, confidence: number, about: DecidedProof): Promise<Task | null> {
   return mutateTask(id, (task) => {
     // Only onto the proof the question is about, while it is still held.
-    if (proofSubmissionId && (task.status !== "claimed" || task.proofSubmissionId !== proofSubmissionId)) return false;
+    if (task.status !== "claimed" || !sameProof(task, about)) return false;
     task.aiFollowUp = { question, status: "pending", initialConfidence: confidence };
     return true;
   });
@@ -827,7 +875,7 @@ export async function setFollowUp(id: string, question: string, confidence: numb
 export async function resolveFollowUp(
   id: string,
   result: { verdict: "pass" | "flag" | "fail"; reasoning: string; confidence: number },
-  decided?: DecidedProof,
+  decided: DecidedProof,
 ): Promise<Task | null> {
   return mutateTask(id, async (task) => {
     // A follow-up verdict applies only to a favour that is still claimed (2026-10-05).
@@ -841,15 +889,11 @@ export async function resolveFollowUp(
     task.verificationResult = result;
     if (result.verdict === "pass") {
       await takeCompleterSlot(task.id, settleLatePass(task));
-    } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
+    } else if (result.verdict === "fail" && claimLocked(task)) {
       keepBoundClaimant(task);
     } else if (result.verdict === "fail") {
-      task.status = "open";
-      task.claimant = null;
-      task.claimantVerification = null;
-      task.proofImageUrl = null;
-      task.proofImages = null;
-      task.proofNote = null;
+      endClaim(task);
+      task.verificationResult = result;
     }
     return true;
   });

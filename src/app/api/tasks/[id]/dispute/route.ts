@@ -1,8 +1,10 @@
 import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, posterConfirm, setAttestationHash, markSettled, markSettlementPending } from "@/lib/store";
+import { decidedFrom } from "@/lib/claim-epoch";
 import { addressMatches, getAuthedAddress } from "@/lib/session";
 import { getMessages, scopeToClaim } from "@/lib/messages";
+import { claimTag } from "@/lib/claim-epoch";
 import { mediateDispute } from "@/lib/ai-chat";
 import { postDisputeVerdict } from "@/lib/xmtp";
 import { notifyVerified } from "@/lib/notifications";
@@ -71,15 +73,16 @@ export async function POST(
     return NextResponse.json({ error: "Mediation is unavailable right now. Nothing was changed. Please try again later.", code: "mediation_unavailable" }, { status: 503 });
   }
 
-  await postDisputeVerdict(id, verdict.approved, verdict.reasoning, task.bountyUsdc, verdict.confidence, task.rewardType);
-
-  // Only onto the proof that was mediated (FAVOUR12 round 3, finding 3).
-  const updated = await posterConfirm(id, verdict.approved, { claimant: task.claimant, proofSubmissionId: task.proofSubmissionId ?? null });
+  // Only onto the proof that was mediated (FAVOUR12 round 3, finding 3), in
+  // the claim it was mediated in (FAVOUR14).
+  const updated = await posterConfirm(id, verdict.approved, decidedFrom(task));
   // The store refused the verdict (the favour changed while the model was
-  // mediating). Nothing was applied, so nothing may be credited or released.
+  // mediating). Nothing was applied, so nothing may be credited or released,
+  // and no verdict is posted.
   if (!updated) {
     return NextResponse.json({ error: "This favour changed while it was being mediated. Nothing was applied." }, { status: 409 });
   }
+  await postDisputeVerdict(id, claimTag(task), verdict.approved, verdict.reasoning, task.bountyUsdc, verdict.confidence, task.rewardType);
 
   if (verdict.approved && task.claimant) {
     notifyVerified(task.claimant, task.bountyUsdc, task.rewardType).catch(console.error);

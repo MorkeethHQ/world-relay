@@ -1,0 +1,211 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { createMemoryRedis } from "./helpers/memory-redis";
+
+// FAVOUR14, one claim epoch (8 Dec 2026). The FAVOUR13 cold review (5
+// blockers at 8f3a088) found items from an earlier claim acting on a later
+// one: a declined proof, a payment prepared for a former helper, a bound
+// escrow that took a helper it cannot pay, and chat that crossed claims. Each
+// test names its finding. Real store, real messages lib, real routes; the
+// chain is mocked at the module boundary. TEST DATA throughout.
+
+const mem = vi.hoisted(() => ({ current: null as any, onFirstRead: null as null | (() => Promise<void>) }));
+const chain = vi.hoisted(() => ({
+  v2Recipient: null as string | null,
+  v2ReadFails: false,
+  favour: null as any,
+}));
+
+vi.mock("@/lib/redis", () => ({ getRedis: () => mem.current!.client }));
+vi.mock("@/lib/track", () => ({ trackEvent: async () => {}, trackVisitor: async () => {} }));
+vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ ok: true }), getClientIp: () => "127.0.0.1" }));
+vi.mock("@/lib/verification-tier", () => ({ tierGateError: async () => null, getUserVerificationLevel: async () => "orb" }));
+vi.mock("@/lib/seed-caps", () => ({ checkSeedCap: async () => ({ allowed: true }), recordSeededEarn: async () => {} }));
+vi.mock("@/lib/xmtp", () => ({ postClaimNotification: async () => {}, postClaimBriefing: async () => {}, postUserMessage: async () => {}, syncAndProcessMessages: async () => {} }));
+vi.mock("@/lib/xmtp-commands", () => ({ processIncomingMessage: async () => null }));
+vi.mock("@/lib/ai-chat", () => ({ generateClaimBriefing: async () => null }));
+vi.mock("@/lib/notifications", () => ({ notifyTaskClaimed: async () => {}, notifyPaymentReleased: async () => {} }));
+vi.mock("@/lib/notifications-store", () => ({ addNotification: async () => {} }));
+vi.mock("@/lib/sse", () => ({ broadcastEvent: () => {} }));
+vi.mock("@/lib/proof-of-favour", () => ({ recordFavourClaimed: async () => {}, recordFundingReward: async () => {}, recordFavourCompleted: async () => {}, completionPointsFor: () => 10 }));
+vi.mock("@/lib/contribution-responses", () => ({ campaignIntakePaused: async () => false }));
+vi.mock("@/lib/escrow-v2", async (orig) => {
+  const actual = await orig<typeof import("@/lib/escrow-v2")>();
+  return {
+    ...actual,
+    getEscrowV2Record: vi.fn(async () => chain.v2ReadFails ? null
+      : { status: 1, recipient: chain.v2Recipient ?? "0x" + "00".repeat(20), funder: POSTER, amount: BigInt(5_000_000), deadline: BigInt(9_999_999_999) }),
+  };
+});
+vi.mock("@/lib/favour-pots", async (orig) => {
+  const actual = await orig<typeof import("@/lib/favour-pots")>();
+  return { ...actual, getFavourRecord: vi.fn(async () => chain.favour) };
+});
+
+import { createTask, claimTask, submitProof, completeTask, setFollowUp, resolveFollowUp, posterConfirm, getTask } from "@/lib/store";
+import { GET as readThread } from "@/app/api/tasks/[id]/messages/route";
+import { POST as claimRoute } from "@/app/api/tasks/[id]/claim/route";
+import { handleV4 } from "@/app/api/escrow-v2/v4";
+import { issueSessionToken, SESSION_COOKIE } from "@/lib/session";
+import { FAVOUR_POTS_VERSION, FavourStatus } from "@/lib/favour-pots";
+
+const POSTER = "0x" + "aa".repeat(20);
+const ANA = "0x" + "a1".repeat(20);
+const BEN = "0x" + "b2".repeat(20);
+const ESCROW = "0x" + "cd".repeat(20);
+const FUND_TX = "0x" + "ab".repeat(32);
+const key = (id: string) => `task:${id}`;
+const row = async (id: string) => JSON.parse(JSON.stringify(await mem.current!.client.get(key(id))));
+const put = (id: string, r: unknown) => mem.current!.client.set(key(id), JSON.stringify(r));
+const cookie = (who: string) => `${SESSION_COOKIE}=${issueSessionToken(who, Date.now())}`;
+const tick = () => new Promise((r) => setTimeout(r, 5));
+const flag = { verdict: "flag" as const, reasoning: "TEST DATA unsure", confidence: 0.7 };
+
+beforeEach(() => {
+  process.env.SESSION_SECRET = "test-secret";
+  process.env.SESSION_ENFORCE = "true";
+  mem.current = createMemoryRedis();
+  mem.onFirstRead = null;
+  chain.v2Recipient = null; chain.v2ReadFails = false; chain.favour = null;
+  // Run a hook right after the next read of a task row, by either read path.
+  const c = mem.current.client;
+  const get = c.get, ev = c.eval;
+  const fire = async () => { const h = mem.onFirstRead; if (h) { mem.onFirstRead = null; await h(); } };
+  c.get = async (k: string) => { const v = await get(k); if (k.startsWith("task:")) await fire(); return v; };
+  c.eval = async (s: string, k: string[], a: unknown[]) => { const v = await ev(s, k, a); if (s.includes("redis.sha1hex(v)") && String(k[0]).startsWith("task:")) await fire(); return v; };
+});
+
+async function newTask(extra: Record<string, unknown> = {}) {
+  const t = await createTask({ poster: POSTER, description: "TEST DATA favour", location: "x", bountyUsdc: 5, deadlineHours: 24, rewardType: "points" } as any);
+  if (Object.keys(extra).length) await put(t.id, { ...(await row(t.id)), ...extra });
+  return t.id;
+}
+const boundFunded = { rewardType: "usdc-v2", escrowTxHash: FUND_TX, escrowV2Address: ESCROW, escrowV2Version: 3 };
+const potsFunded = { rewardType: "usdc-v2", escrowTxHash: FUND_TX, escrowV2Address: ESCROW, escrowV2Version: FAVOUR_POTS_VERSION };
+
+// A flagged proof by Ana with a follow-up pending, and the proof the follow-up is about.
+async function flaggedWithFollowUp(extra: Record<string, unknown>) {
+  const id = await newTask(extra);
+  await claimTask(id, ANA, undefined, { boundPayee: ANA } as any);
+  const saved = (await submitProof(id, "url", "TEST DATA proof", null, ANA))!;
+  const decided = { claimant: ANA, proofSubmissionId: saved.proofSubmissionId!, claimId: (saved as any).claimId ?? null };
+  await completeTask(id, flag, decided);
+  await setFollowUp(id, "TEST DATA question", 0.7, decided as any);
+  return { id, decided };
+}
+
+describe("finding 1: a declined proof can never become payable", () => {
+  it("a follow-up answered after a bound decline is refused", async () => {
+    const { id, decided } = await flaggedWithFollowUp(boundFunded);
+    expect(await posterConfirm(id, false, decided)).not.toBeNull();
+    expect((await getTask(id))!.claimant).toBe(ANA);
+    const late = await resolveFollowUp(id, { verdict: "pass", reasoning: "TEST DATA", confidence: 0.9 }, decided);
+    expect(late).toBeNull();
+    const after = (await getTask(id))!;
+    expect(after.status).toBe("claimed");
+    expect(after.verificationResult).toBeNull();
+  });
+
+  it("concurrency: a decline that lands while the follow-up is in flight wins", async () => {
+    const { id, decided } = await flaggedWithFollowUp(boundFunded);
+    mem.onFirstRead = async () => { await posterConfirm(id, false, decided); };
+    const late = await resolveFollowUp(id, { verdict: "pass", reasoning: "TEST DATA", confidence: 0.9 }, decided);
+    expect(late).toBeNull();
+    expect((await getTask(id))!.status).toBe("claimed");
+  });
+});
+
+describe("finding 2: a FavourPots payment pays only the helper who holds the favour", () => {
+  const prepare = (id: string, task: any) => handleV4(
+    new NextRequest("http://localhost/api/escrow-v2", { method: "POST", headers: { cookie: cookie(POSTER) } }),
+    "prepare-release", task, { poster: POSTER });
+  const potsRecord = () => ({ status: FavourStatus.Funded, amount: BigInt(5_000_000), feeBps: 250, deadline: BigInt(9_999_999_999), funder: POSTER, releaser: POSTER, token: "0x" });
+
+  it("after a payment is prepared for Ana, a decline keeps Ana and Ben cannot take over", async () => {
+    const { id, decided } = await flaggedWithFollowUp(potsFunded);
+    chain.favour = potsRecord();
+    const res = await prepare(id, await getTask(id));
+    expect(res.status).toBe(200);
+    expect((await res.json()).recipient.toLowerCase()).toBe(ANA);
+    await resolveFollowUp(id, { verdict: "fail", reasoning: "TEST DATA", confidence: 0.9 }, decided);
+    expect(await claimTask(id, BEN)).toBeNull();
+    expect((await getTask(id))!.claimant).toBe(ANA);
+  });
+
+  it("concurrency: Ben takes over between the read and the prepare, so no payload for Ana", async () => {
+    const { id, decided } = await flaggedWithFollowUp(potsFunded);
+    chain.favour = potsRecord();
+    const stale = await getTask(id);
+    await resolveFollowUp(id, { verdict: "fail", reasoning: "TEST DATA", confidence: 0.9 }, decided);
+    await claimTask(id, BEN);
+    const res = await prepare(id, stale);
+    const body = await res.json();
+    expect(res.status).toBe(409);
+    expect(body.payload).toBeUndefined();
+  });
+});
+
+describe("finding 3: a reopened bound escrow refuses a helper it cannot pay", () => {
+  const claim = (id: string, who: string) => claimRoute(
+    new NextRequest(`http://localhost/api/tasks/${id}/claim`, { method: "POST", headers: { "content-type": "application/json", cookie: cookie(who) }, body: JSON.stringify({ claimant: who }) }),
+    { params: Promise.resolve({ id }) });
+
+  it("Ben is refused with a clear message; Ana, the wallet the contract pays, may claim", async () => {
+    const id = await newTask(boundFunded);
+    chain.v2Recipient = ANA;
+    const res = await claim(id, BEN);
+    expect(res.status).toBe(409);
+    expect((await res.json()).message).toMatch(/locked to the helper who first took it/);
+    expect((await getTask(id))!.claimant).toBeNull();
+    expect((await claim(id, ANA)).status).toBe(200);
+  });
+
+  it("a failed chain read refuses the claim", async () => {
+    const id = await newTask(boundFunded);
+    chain.v2ReadFails = true;
+    expect((await claim(id, ANA)).status).toBe(503);
+  });
+
+  it("the store refuses a claim on a reopened bound escrow when nobody proved the payee", async () => {
+    const id = await newTask(boundFunded);
+    expect(await claimTask(id, BEN)).toBeNull();
+  });
+});
+
+describe("finding 4: legacy chats stay with the claim they were written in", () => {
+  const thread = async (id: string, who: string) => {
+    const res = await readThread(new NextRequest(`http://localhost/api/tasks/${id}/messages`, { headers: { cookie: cookie(who) } }), { params: Promise.resolve({ id }) });
+    return ((await res.json()).messages as Array<{ text: string }>).map((m) => m.text);
+  };
+  const legacyMessage = (id: string, sender: string, text: string, at: Date) =>
+    mem.current!.client.rpush(`msgs:${id}`, JSON.stringify({ id: crypto.randomUUID(), taskId: id, sender, text, timestamp: at.toISOString() }));
+
+  // A row as production stores it today: no claim id, no firstClaimedAt.
+  async function legacyReopened() {
+    const id = await newTask();
+    const r = await row(id);
+    const claimedAt = new Date(Date.now() - 60_000);
+    await legacyMessage(id, ANA, "TEST DATA Ana private chat", new Date(claimedAt.getTime() + 1000));
+    await legacyMessage(id, "relay-bot", "TEST DATA Ana proof note echo", new Date(claimedAt.getTime() + 2000));
+    delete r.firstClaimedAt; delete r.claimId;
+    await put(id, { ...r, status: "open", claimant: null, claimedAt: claimedAt.toISOString() });
+    return id;
+  }
+
+  it("the first claim after release does not show Ben the earlier helper's chat", async () => {
+    const id = await legacyReopened();
+    await claimTask(id, BEN);
+    const seen = await thread(id, BEN);
+    expect(seen).not.toContain("TEST DATA Ana private chat");
+    expect(seen).not.toContain("TEST DATA Ana proof note echo");
+    expect(await thread(id, POSTER)).toContain("TEST DATA Ana private chat");
+  });
+
+  it("concurrency: an untagged message written after Ben's claim is not shown to Ben", async () => {
+    const id = await legacyReopened();
+    await claimTask(id, BEN);
+    await tick();
+    await legacyMessage(id, "relay-bot", "TEST DATA late legacy write", new Date());
+    expect(await thread(id, BEN)).not.toContain("TEST DATA late legacy write");
+  });
+});

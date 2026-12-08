@@ -15,7 +15,8 @@ vi.mock("@/lib/xmtp-commands", () => ({ processIncomingMessage: async () => null
 import { GET } from "@/app/api/tasks/[id]/messages/route";
 import { issueSessionToken, SESSION_COOKIE } from "@/lib/session";
 import { createTask, claimTask, submitProof, completeTask } from "@/lib/store";
-import { addMessage } from "@/lib/messages";
+import { addMessage, claimTag, SHARED } from "@/lib/messages";
+import { decidedFrom } from "@/lib/claim-epoch";
 
 const POSTER = "0x" + "aa".repeat(20);
 const ANA = "0x" + "a1".repeat(20);
@@ -35,22 +36,24 @@ beforeEach(() => {
 describe("a helper reads only the thread of their own claim", () => {
   it("after a fail reopens the favour, Ben does not see Ana's chat or proof note; the poster sees both", async () => {
     const t = await createTask({ poster: POSTER, description: "TEST DATA: rate the cafe", location: "x", bountyUsdc: 3, deadlineHours: 24, rewardType: "points" } as any);
-    await addMessage(t.id, "relay-bot", "TEST DATA: creation briefing");
+    await addMessage(t.id, "relay-bot", "TEST DATA: creation briefing", SHARED);
     await tick();
-    await claimTask(t.id, ANA);
+    const ana = (await claimTask(t.id, ANA))!;
     await tick();
-    await addMessage(t.id, ANA, "TEST DATA: ana private note");
-    await submitProof(t.id, null, "TEST DATA: ana proof", null, ANA);
-    await addMessage(t.id, "relay-bot", "Proof submitted: TEST DATA: ana proof");
-    await completeTask(t.id, { verdict: "fail", reasoning: "no", confidence: 0.2 });
+    await addMessage(t.id, ANA, "TEST DATA: ana private note", claimTag(ana));
+    const proof = (await submitProof(t.id, null, "TEST DATA: ana proof", null, ANA))!;
+    await addMessage(t.id, "relay-bot", "Proof submitted: TEST DATA: ana proof", claimTag(proof));
+    await completeTask(t.id, { verdict: "fail", reasoning: "no", confidence: 0.2 }, decidedFrom(proof));
     await tick();
-    await claimTask(t.id, BEN);
+    const ben = (await claimTask(t.id, BEN))!;
     await tick();
-    await addMessage(t.id, BEN, "TEST DATA: ben hello");
+    await addMessage(t.id, BEN, "TEST DATA: ben hello", claimTag(ben));
+    // The verdict on Ana's proof, posted late, stays in Ana's claim.
+    await addMessage(t.id, "relay-bot", "TEST DATA: late verdict on ana", claimTag(proof));
 
-    const ben = await read(t.id, BEN);
+    const seen = await read(t.id, BEN);
     // The creation briefing is for every helper; Ana's claim is not.
-    expect(ben).toEqual(["TEST DATA: creation briefing", "TEST DATA: ben hello"]);
+    expect(seen).toEqual(["TEST DATA: creation briefing", "TEST DATA: ben hello"]);
     const poster = await read(t.id, POSTER);
     expect(poster).toContain("TEST DATA: ana private note");
     expect(poster).toContain("TEST DATA: ben hello");

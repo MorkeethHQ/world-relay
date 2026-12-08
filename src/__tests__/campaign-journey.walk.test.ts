@@ -5,6 +5,9 @@ import { createTask, getTask, listTasks, claimTask, submitProof, completeTask, s
 import { isBoardVisible, rankBoard, curateBoard, boardTier, TIER } from "@/lib/board-rank";
 import { getFeaturedCampaign } from "@/lib/campaigns";
 import { checkCompletedTask } from "@/lib/completions";
+import { decidedFrom } from "@/lib/claim-epoch";
+import { getTask as readRowForDecision } from "@/lib/store";
+const decisionFor = async (id: string) => decidedFrom((await readRowForDecision(id))!);
 
 // THE WELCOME CAMPAIGN JOURNEY, WALKED AGAINST A LOCAL DOUBLE (2026-10-04).
 // The store below is an in-memory stand-in for Redis. Nothing here touches the
@@ -55,8 +58,8 @@ describe("welcome campaign journey, local double", () => {
     // 2. Ana claims and submits a photo. The check flags it and asks a follow-up.
     await claimTask(id, ANA);
     await submitProof(id, "https://blob.example/ana.jpg", "coffee", null, ANA);
-    await completeTask(id, { verdict: "flag", reasoning: "city not stated", confidence: 0.7 });
-    await setFollowUp(id, "Which city are you in?", 0.7);
+    await completeTask(id, { verdict: "flag", reasoning: "city not stated", confidence: 0.7 }, await decisionFor(id));
+    await setFollowUp(id, "Which city are you in?", 0.7, await decisionFor(id));
     t = await getTask(id);
     say("2 Ana flagged, follow-up pending", t, BEN);
     // STILL BROKEN, and recorded as such: while the flag stands, the favour is
@@ -67,7 +70,7 @@ describe("welcome campaign journey, local double", () => {
     expect(isBoardVisible(t!, ANA, now)).toBe(true);
 
     // 3. Ana answers the follow-up and the check passes it.
-    await resolveFollowUp(id, { verdict: "pass", reasoning: "city given", confidence: 0.9 });
+    await resolveFollowUp(id, { verdict: "pass", reasoning: "city given", confidence: 0.9 }, await decisionFor(id));
     t = await getTask(id);
     say("3 Ana's follow-up passed", t, BEN);
     // Before this branch: status completed, the favour gone for good.
@@ -80,7 +83,7 @@ describe("welcome campaign journey, local double", () => {
     expect(await checkCompletedTask(id, BEN)).toBe("no");
     await claimTask(id, BEN);
     await submitProof(id, "https://blob.example/ben.jpg", "tea, Lagos", null, BEN);
-    await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.95 });
+    await completeTask(id, { verdict: "pass", reasoning: "ok", confidence: 0.95 }, await decisionFor(id));
     t = await getTask(id);
     say("4 Ben passed first time", t, ANA);
     expect(t!.status).toBe("open");

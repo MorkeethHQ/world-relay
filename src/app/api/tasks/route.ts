@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createTask, listTasks } from "@/lib/store";
 import { generateLocationBriefing } from "@/lib/ai-chat";
 import { addMessage } from "@/lib/messages";
+import { SHARED } from "@/lib/claim-epoch";
 import { postTaskCreated } from "@/lib/xmtp";
 import { broadcastEvent } from "@/lib/sse";
 import { recordFavourPosted } from "@/lib/proof-of-favour";
@@ -290,7 +291,7 @@ export async function POST(req: NextRequest) {
 
   // Fire-and-forget AI scout briefing (with agent personality if available)
   generateLocationBriefing(task, task.agent?.id || undefined).then(briefing => {
-    if (briefing) addMessage(task.id, "relay-bot", briefing);
+    if (briefing) addMessage(task.id, "relay-bot", briefing, SHARED);
   }).catch(console.error);
 
   broadcastEvent("task:created", {

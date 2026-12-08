@@ -1,7 +1,9 @@
 import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, resolveFollowUp, setAttestationHash, markSettled, markSettlementPending } from "@/lib/store";
+import { decidedFrom } from "@/lib/claim-epoch";
 import { getMessages, scopeToClaim } from "@/lib/messages";
+import { claimTag } from "@/lib/claim-epoch";
 import { evaluateFollowUp } from "@/lib/ai-chat";
 import { postReEvaluationResult } from "@/lib/xmtp";
 import { notifyVerified, notifyFlagged } from "@/lib/notifications";
@@ -81,13 +83,13 @@ export async function POST(
     return NextResponse.json({ error: "Re-evaluation is unavailable right now. Nothing was changed. Please try again later.", code: "reevaluation_unavailable" }, { status: 503 });
   }
   // Only onto the proof that was evaluated (FAVOUR12 round 3, finding 3).
-  const updated = await resolveFollowUp(id, result, { claimant: task.claimant, proofSubmissionId: task.proofSubmissionId ?? null });
+  const updated = await resolveFollowUp(id, result, decidedFrom(task));
   // The store refused the verdict (the favour changed while the model was
   // thinking). Nothing was applied, so nothing may be credited or released.
   if (!updated) {
     return NextResponse.json({ error: "This favour changed while it was being re-evaluated. Nothing was applied." }, { status: 409 });
   }
-  await postReEvaluationResult(id, result.verdict, result.reasoning, task.bountyUsdc, result.confidence, task.rewardType);
+  await postReEvaluationResult(id, claimTag(task), result.verdict, result.reasoning, task.bountyUsdc, result.confidence, task.rewardType);
 
   if (result.verdict === "pass" && task.claimant) {
     notifyVerified(task.claimant, task.bountyUsdc, task.rewardType).catch(console.error);

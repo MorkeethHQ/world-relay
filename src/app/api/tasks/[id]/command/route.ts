@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTask } from "@/lib/store";
 import { addMessage, threadFor } from "@/lib/messages";
+import { claimTag } from "@/lib/claim-epoch";
 import { processIncomingMessage } from "@/lib/xmtp-commands";
 import { ownerRefusal } from "@/lib/session";
 
@@ -39,15 +40,16 @@ export async function POST(
     return NextResponse.json({ error: "Only the poster or claimant can send commands on this task" }, { status: 403 });
   }
 
-  // Save the user's message
-  await addMessage(id, sender, message);
+  // Save the user's message, in the claim this request was authorised against.
+  const claim = claimTag(task);
+  await addMessage(id, sender, message, claim);
 
   // Process the command
   const response = await processIncomingMessage(id, sender, message, imageBase64);
 
   if (response) {
     // Post the bot response to the thread
-    await addMessage(id, "relay-bot", response);
+    await addMessage(id, "relay-bot", response, claim);
   }
 
   return NextResponse.json({

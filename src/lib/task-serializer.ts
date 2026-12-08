@@ -74,7 +74,7 @@ export const PUBLIC_TASK_KEYS = [
 // Excluded from general task serialization. claimCode is the lock; callbackUrl is the poster's
 // private endpoint; the hidden markers are the operator's; welcomeFor is the
 // owner's wallet on a private instance; welcomeReviewNote reaches its owner
-// through GET /api/welcome; proofSubmissionId, claimedAt and firstClaimedAt are internal.
+// through GET /api/welcome; proofSubmissionId, claimedAt, claimId and paymentClaim are internal.
 export const PRIVATE_TASK_KEYS = [
   "claimCode",
   "callbackUrl",
@@ -85,7 +85,8 @@ export const PRIVATE_TASK_KEYS = [
   "proofSubmissionId",
   "escrowV2PaidUsdc",
   "claimedAt",
-  "firstClaimedAt",
+  "claimId",
+  "paymentClaim",
 ] as const satisfies readonly (keyof Task)[];
 
 export type PublicTaskKey = (typeof PUBLIC_TASK_KEYS)[number];

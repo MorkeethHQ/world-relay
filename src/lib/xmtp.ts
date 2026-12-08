@@ -1,6 +1,8 @@
 import type { Task, RewardType } from "./types";
 import { rewardAmountLabel } from "./reward";
 import { addMessage } from "./messages";
+import { SHARED, type ClaimTag } from "./claim-epoch";
+import { getTask } from "./store";
 
 // Render a bare bounty number for message strings. Points tasks show "N pts",
 // USDC tasks show "$N USDC". Never conflate the two.
@@ -170,12 +172,17 @@ async function resolveThread(taskId: string): Promise<XmtpThreadInfo | null> {
   return null;
 }
 
+// `claim` is the claim the message is about (lib/messages ClaimTag). A message
+// about a claim that has since ended is still stored under that claim, for the
+// poster, but is not sent to the group chat, which the next helper may read.
 export async function postToThread(
   taskId: string,
+  claim: ClaimTag,
   message: string
 ): Promise<boolean> {
   // Always store the message so the web UI shows it, even if XMTP send fails
-  await addMessage(taskId, "relay-bot", message);
+  await addMessage(taskId, "relay-bot", message, claim);
+  if (!(await claimIsCurrent(taskId, claim))) return true;
 
   const thread = await resolveThread(taskId);
   if (!thread) {
@@ -188,12 +195,23 @@ export async function postToThread(
   return true;
 }
 
+// A tag no claim id can equal: shown to the poster, never to a helper.
+const GROUP_INBOUND = "group-inbound";
+
+async function claimIsCurrent(taskId: string, claim: ClaimTag): Promise<boolean> {
+  if (claim === SHARED) return true;
+  const task = await getTask(taskId).catch(() => undefined);
+  return !!task && !!task.claimant && (task.claimId ?? null) === claim;
+}
+
 export async function postUserMessage(
   taskId: string,
+  claim: ClaimTag,
   sender: string,
   message: string
 ): Promise<boolean> {
-  await addMessage(taskId, sender, message);
+  await addMessage(taskId, sender, message, claim);
+  if (!(await claimIsCurrent(taskId, claim))) return false;
 
   const thread = await resolveThread(taskId);
   if (!thread) return false;
@@ -209,21 +227,22 @@ export async function getThread(taskId: string): Promise<XmtpThreadInfo | undefi
 
 export async function postTaskCreated(task: Task): Promise<void> {
   const who = task.agent ? task.agent.name : (task.poster.startsWith("0x") ? `${task.poster.slice(0, 6)}...${task.poster.slice(-4)}` : task.poster);
-  await addMessage(task.id, "relay-bot", `New task posted by ${who}\n${task.description}\n📍 ${task.location} · ${rewardAmountLabel(task)}`);
+  await addMessage(task.id, "relay-bot", `New task posted by ${who}\n${task.description}\n📍 ${task.location} · ${rewardAmountLabel(task)}`, SHARED);
 }
 
 export async function postClaimNotification(task: Task, claimantAddress: string): Promise<void> {
   await createTaskThread(task, claimantAddress);
   const short = claimantAddress.startsWith("0x") ? `${claimantAddress.slice(0, 6)}...${claimantAddress.slice(-4)}` : claimantAddress;
-  await postToThread(task.id, `Claimed by ${short}\n${task.description}\n📍 ${task.location} · ${rewardAmountLabel(task)}\n\nSubmit a proof photo when ready.`);
+  await postToThread(task.id, task.claimId ?? null, `Claimed by ${short}\n${task.description}\n📍 ${task.location} · ${rewardAmountLabel(task)}\n\nSubmit a proof photo when ready.`);
 }
 
-export async function postProofSubmitted(taskId: string, proofNote?: string | null): Promise<void> {
-  await postToThread(taskId, `Proof submitted${proofNote ? `: "${proofNote}"` : ""}\nVerifying...`);
+export async function postProofSubmitted(taskId: string, claim: ClaimTag, proofNote?: string | null): Promise<void> {
+  await postToThread(taskId, claim, `Proof submitted${proofNote ? `: "${proofNote}"` : ""}\nVerifying...`);
 }
 
 export async function postVerificationResult(
   taskId: string,
+  claim: ClaimTag,
   verdict: "pass" | "flag" | "fail",
   reasoning: string,
   bountyUsdc: number,
@@ -234,32 +253,34 @@ export async function postVerificationResult(
   const amt = amountLabel(bountyUsdc, rewardType);
   const heldAmt = rewardType === "points" ? `${Math.round(bountyUsdc)} pts` : `$${bountyUsdc}`;
   if (verdict === "pass") {
-    await postToThread(taskId, `✅ Verified${pct}\n${reasoning}\n\n${amt} releasing to runner.`);
+    await postToThread(taskId, claim, `✅ Verified${pct}\n${reasoning}\n\n${amt} releasing to runner.`);
   } else if (verdict === "flag") {
-    await postToThread(taskId, `⚠️ Flagged for review${pct}\n${reasoning}\n\n${heldAmt} held until resolved.`);
+    await postToThread(taskId, claim, `⚠️ Flagged for review${pct}\n${reasoning}\n\n${heldAmt} held until resolved.`);
   } else {
-    await postToThread(taskId, `❌ Rejected\n${reasoning}\n\nTask reopened. ${amt} returned.`);
+    await postToThread(taskId, claim, `❌ Rejected\n${reasoning}\n\nTask reopened. ${amt} returned.`);
   }
 }
 
 export async function postSettlementConfirmation(
   taskId: string,
+  claim: ClaimTag,
   bountyUsdc: number,
   txHash?: string
 ): Promise<void> {
-  await postToThread(taskId, `Payment confirmed — $${bountyUsdc} USDC released on World Chain${txHash ? `\nTx: ${txHash}` : ""}`);
+  await postToThread(taskId, claim, `Payment confirmed — $${bountyUsdc} USDC released on World Chain${txHash ? `\nTx: ${txHash}` : ""}`);
 }
 
-export async function postClaimBriefing(taskId: string, briefing: string): Promise<void> {
-  await postToThread(taskId, `${briefing}\n\nSubmit your proof photo when ready.`);
+export async function postClaimBriefing(taskId: string, claim: ClaimTag, briefing: string): Promise<void> {
+  await postToThread(taskId, claim, `${briefing}\n\nSubmit your proof photo when ready.`);
 }
 
-export async function postFollowUpQuestion(taskId: string, question: string, confidence: number): Promise<void> {
-  await postToThread(taskId, `Confidence ${Math.round(confidence * 100)}% — need more info.\n\n${question}\n\nReply here, then tap "Re-evaluate".`);
+export async function postFollowUpQuestion(taskId: string, claim: ClaimTag, question: string, confidence: number): Promise<void> {
+  await postToThread(taskId, claim, `Confidence ${Math.round(confidence * 100)}% — need more info.\n\n${question}\n\nReply here, then tap "Re-evaluate".`);
 }
 
 export async function postReEvaluationResult(
   taskId: string,
+  claim: ClaimTag,
   verdict: "pass" | "flag" | "fail",
   reasoning: string,
   bountyUsdc: number,
@@ -270,7 +291,7 @@ export async function postReEvaluationResult(
   const label = verdict === "pass" ? "Verified after follow-up" : verdict === "flag" ? "Still flagged" : "Rejected after follow-up";
   const pct = confidence ? ` (${Math.round(confidence * 100)}%)` : "";
   const amt = amountLabel(bountyUsdc, rewardType);
-  await postToThread(taskId, `${icon} ${label}${pct}\n${reasoning}${
+  await postToThread(taskId, claim, `${icon} ${label}${pct}\n${reasoning}${
     verdict === "pass" ? `\n\n${amt} → runner. Payment releasing.` :
     verdict === "flag" ? `\n\nApprove or reject this proof manually.` :
     `\n\nTask reopened. ${amt} returned.`
@@ -279,6 +300,7 @@ export async function postReEvaluationResult(
 
 export async function postDisputeVerdict(
   taskId: string,
+  claim: ClaimTag,
   approved: boolean,
   reasoning: string,
   bountyUsdc: number,
@@ -287,7 +309,7 @@ export async function postDisputeVerdict(
 ): Promise<void> {
   const pct = Math.round(confidence * 100);
   const amt = amountLabel(bountyUsdc, rewardType);
-  await postToThread(taskId, approved
+  await postToThread(taskId, claim, approved
     ? `✅ Dispute resolved — approved (${pct}%)\n${reasoning}\n\n${amt} → runner.`
     : `❌ Dispute resolved — rejected (${pct}%)\n${reasoning}\n\nTask reopened. ${amt} returned.`
   );
@@ -433,7 +455,9 @@ export async function syncAndProcessMessages(): Promise<{
         const sender = msg.senderInboxId;
 
         // Store the incoming message in the UI message history
-        await addMessage(taskId, sender, messageText);
+        // The group chat cannot tell a former helper from the current one, so
+        // what arrives from it is stored for the poster only (FAVOUR14).
+        await addMessage(taskId, sender, messageText, GROUP_INBOUND);
 
         // Route through the command processor
         const response = await processIncomingMessage(
@@ -453,7 +477,7 @@ export async function syncAndProcessMessages(): Promise<{
             );
           }
           // Also store the bot response in UI message history
-          await addMessage(taskId, "relay-bot", response);
+          await addMessage(taskId, "relay-bot", response, GROUP_INBOUND);
         }
 
         messagesProcessed++;
