@@ -193,6 +193,18 @@ describe("a late pass writes the person's History row", () => {
     expect(rep.recordFailure).not.toHaveBeenCalled();
   });
 
+  // FAVOUR13 cold review round 2, finding 10. An outage used up the follow-up.
+  it("follow-up: an outage applies nothing and the follow-up stays pending", async () => {
+    const id = await flagged();
+    await setFollowUp(id, "Which city are you in?", 0.7);
+    const before = kv.get(`task:${id}`);
+    model.followUp = { verdict: "flag", reasoning: "AI unavailable", confidence: 0, unavailable: true } as any;
+    const res = await call(followup, id, { poster: POSTER });
+    expect(res.status).toBe(503);
+    expect(kv.get(`task:${id}`)).toBe(before);
+    expect(JSON.parse(before!).aiFollowUp.status).toBe("pending");
+  });
+
   it("all three routes call the one helper", () => {
     for (const r of ["followup", "confirm", "dispute"]) {
       expect(readFileSync(`src/app/api/tasks/[id]/${r}/route.ts`, "utf8"), r).toContain("recordLatePassHistory(");

@@ -450,6 +450,10 @@ export async function submitProof(
         task.status = "claimed";
         task.claimantVerification = verificationLevel ?? null;
       }
+      // A new proof starts with no verdict and no follow-up: the old flag and
+      // question were about the previous proof (FAVOUR13 round 2, finding 4).
+      task.verificationResult = null;
+      task.aiFollowUp = null;
       task.proofSubmissionId = crypto.randomUUID();
       task.proofImageUrl = proofImageUrl;
       task.proofImages = proofImages && proofImages.length > 0 ? proofImages : proofImageUrl ? [proofImageUrl] : null;
@@ -544,7 +548,9 @@ export async function completeTask(
       task.proofImages = null;
       task.proofNote = null;
       task.verificationResult = null;
-      if (failed) return { after: () => getRedis()!.sadd(`failed_claimants:${id}`, failed) };
+      // Written after the commit. A failure here only lets this person try again,
+      // so it is logged and never turns a stored verdict into an error.
+      if (failed) return { after: () => getRedis()!.sadd(`failed_claimants:${id}`, failed).catch((err) => console.error(`[Store] failed claimant not recorded on ${id}:`, err)) };
     }
     return true;
   });
@@ -735,19 +741,20 @@ export async function setAttestationHash(id: string, txHash: string): Promise<Ta
 // unchanged. A money favour never reaches the reopen branch: isSinglePayout
 // refuses it here, by rule and no longer by the coincidence that every funded
 // favour happens to be single-reply.
-function settleLatePass(task: Task): (() => Promise<unknown>) | null {
+function settleLatePass(task: Task): string | null {
   const max = Math.max(1, task.maxCompletions ?? 1);
   if (isSinglePayout(task)) {
     task.status = "completed";
     return null;
   }
   task.completionCount = (task.completionCount || 0) + 1;
-  // This person's slot in the completer set, written after the commit.
+  // This person's slot in the completer set. The caller takes it BEFORE the
+  // commit, as before FAVOUR13: a slot write that fails must stop the change,
+  // not leave a committed pass with no slot (FAVOUR13 round 2, finding 8).
   const completer = task.claimant?.toLowerCase() ?? null;
-  const after = completer ? () => getRedis()!.sadd(completedClaimantsKey(task.id), completer) : null;
   if (task.completionCount >= max) {
     task.status = "completed";
-    return after;
+    return completer;
   }
   task.status = "open";
   task.claimant = null;
@@ -757,7 +764,13 @@ function settleLatePass(task: Task): (() => Promise<unknown>) | null {
   task.proofNote = null;
   task.verificationResult = null;
   task.aiFollowUp = null;
-  return after;
+  return completer;
+}
+
+// Takes a person's completer slot. SADD is idempotent, so a retried transition
+// may take it again safely.
+async function takeCompleterSlot(taskId: string, completer: string | null): Promise<void> {
+  if (completer) await getRedis()!.sadd(completedClaimantsKey(taskId), completer);
 }
 
 // `decided` is the proof the caller looked at (its holder and proof id). When
@@ -771,7 +784,7 @@ function sameProof(task: Task, decided?: DecidedProof): boolean {
 }
 
 export async function posterConfirm(id: string, approved: boolean, decided?: DecidedProof): Promise<Task | null> {
-  return mutateTask(id, (task) => {
+  return mutateTask(id, async (task) => {
     if (task.companyCampaignId || task.verificationResult?.verdict !== "flag") return false;
 
     // A flag can be decided once (2026-10-05). A single-reply favour keeps its
@@ -780,9 +793,8 @@ export async function posterConfirm(id: string, approved: boolean, decided?: Dec
     if (task.status !== "claimed") return false;
     if (!sameProof(task, decided)) return false;
 
-    let after: (() => Promise<unknown>) | null = null;
     if (approved) {
-      after = settleLatePass(task);
+      await takeCompleterSlot(task.id, settleLatePass(task));
     } else if (boundEscrowHeld(task)) {
       keepBoundClaimant(task);
     } else {
@@ -795,12 +807,14 @@ export async function posterConfirm(id: string, approved: boolean, decided?: Dec
       task.verificationResult = null;
     }
     task.aiFollowUp = null;
-    return after ? { after } : true;
+    return true;
   });
 }
 
-export async function setFollowUp(id: string, question: string, confidence: number): Promise<Task | null> {
+export async function setFollowUp(id: string, question: string, confidence: number, proofSubmissionId?: string): Promise<Task | null> {
   return mutateTask(id, (task) => {
+    // Only onto the proof the question is about, while it is still held.
+    if (proofSubmissionId && (task.status !== "claimed" || task.proofSubmissionId !== proofSubmissionId)) return false;
     task.aiFollowUp = { question, status: "pending", initialConfidence: confidence };
     return true;
   });
@@ -811,7 +825,7 @@ export async function resolveFollowUp(
   result: { verdict: "pass" | "flag" | "fail"; reasoning: string; confidence: number },
   decided?: DecidedProof,
 ): Promise<Task | null> {
-  return mutateTask(id, (task) => {
+  return mutateTask(id, async (task) => {
     // A follow-up verdict applies only to a favour that is still claimed (2026-10-05).
     // The expiry cron and a cancel change the status and leave the follow-up pending.
     // Without this check a late answer turned an expired or cancelled favour into
@@ -821,9 +835,8 @@ export async function resolveFollowUp(
     if (!sameProof(task, decided)) return false;
     task.aiFollowUp = task.aiFollowUp ? { ...task.aiFollowUp, status: "resolved" } : null;
     task.verificationResult = result;
-    let after: (() => Promise<unknown>) | null = null;
     if (result.verdict === "pass") {
-      after = settleLatePass(task);
+      await takeCompleterSlot(task.id, settleLatePass(task));
     } else if (result.verdict === "fail" && boundEscrowHeld(task)) {
       keepBoundClaimant(task);
     } else if (result.verdict === "fail") {
@@ -834,6 +847,6 @@ export async function resolveFollowUp(
       task.proofImages = null;
       task.proofNote = null;
     }
-    return after ? { after } : true;
+    return true;
   });
 }

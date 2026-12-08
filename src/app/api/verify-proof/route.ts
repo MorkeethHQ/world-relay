@@ -546,7 +546,7 @@ export async function POST(req: NextRequest) {
     }).catch(() => null);
 
     if (followUpQ) {
-      await setFollowUp(taskId, followUpQ, result.confidence);
+      await setFollowUp(taskId, followUpQ, result.confidence, checked?.proofSubmissionId);
       await postFollowUpQuestion(taskId, followUpQ, result.confidence);
     } else {
       await postVerificationResult(taskId, result.verdict, result.reasoning, task.bountyUsdc, result.confidence, task.rewardType);

@@ -10,7 +10,7 @@ import { createMemoryRedis } from "./helpers/memory-redis";
 const mem = vi.hoisted(() => ({ current: null as ReturnType<typeof import("./helpers/memory-redis").createMemoryRedis> | null, onFirstRead: null as null | (() => void) }));
 vi.mock("@/lib/redis", () => ({ getRedis: () => mem.current!.client }));
 
-import { createTask, claimTask, submitProof, completeTask, markSettlementPending, resolveFollowUp, setFollowUp, getTask } from "@/lib/store";
+import { createTask, claimTask, submitProof, completeTask, markSettlementPending, resolveFollowUp, setFollowUp, posterConfirm, getTask } from "@/lib/store";
 
 const ANA = "0x" + "a1".repeat(20);
 const BEN = "0x" + "b2".repeat(20);
@@ -77,5 +77,35 @@ describe("a transition never writes over a newer row", () => {
     const after = (await getTask(id))!;
     expect(after.status).toBe("claimed");
     expect(after.claimant).toBe(BEN);
+  });
+});
+
+// FAVOUR13 cold review round 2, findings 4 and 8.
+describe("review state belongs to one proof, and a late pass takes its slot first", () => {
+  it("a new proof drops the old flag and follow-up, and a stale question is refused", async () => {
+    const t = await createTask({ poster: "p", description: "TEST DATA", location: "x", bountyUsdc: 5, deadlineHours: 1, rewardType: "points" } as any);
+    const first = await submitProof(t.id, "url", "first", null, ANA);
+    await completeTask(t.id, { verdict: "flag", reasoning: "unclear", confidence: 0.7 });
+    await setFollowUp(t.id, "Which shelf?", 0.7);
+    const second = await submitProof(t.id, "url2", "second", null, ANA);
+    expect(second!.verificationResult).toBeNull();
+    expect(second!.aiFollowUp).toBeNull();
+    expect(await setFollowUp(t.id, "Old question", 0.7, first!.proofSubmissionId!)).toBeNull();
+    expect((await getTask(t.id))!.aiFollowUp).toBeNull();
+  });
+
+  it("if the completer slot cannot be written, the late pass is not committed", async () => {
+    const t = await createTask({ poster: "p", description: "TEST DATA multi", location: "x", bountyUsdc: 5, deadlineHours: 1, rewardType: "points", maxCompletions: 10 } as any);
+    await submitProof(t.id, "url", "answer", null, ANA);
+    await completeTask(t.id, { verdict: "flag", reasoning: "unclear", confidence: 0.5 });
+    const c = mem.current!.client as any;
+    const sadd = c.sadd;
+    c.sadd = async (k: string, m: string) => { if (k.includes("completed")) throw new Error("TEST DATA: slot write failed"); return sadd(k, m); };
+    await expect(posterConfirm(t.id, true)).rejects.toThrow();
+    c.sadd = sadd;
+    const after = (await getTask(t.id))!;
+    expect(after.status).toBe("claimed");
+    expect(after.claimant).toBe(ANA);
+    expect(after.proofNote).toBe("answer");
   });
 });

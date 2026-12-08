@@ -168,10 +168,13 @@ export async function evaluateFollowUp(
   proofImages: string | string[],
   threadMessages: string,
   initialVerdict: { reasoning: string; confidence: number }
-): Promise<VerificationResult> {
+): Promise<VerificationResult & { unavailable?: true }> {
+  // "unavailable": the re-evaluation did not run, or its answer was unreadable.
+  // The route applies nothing and the follow-up stays pending (FAVOUR13 round 2,
+  // finding 10).
   const client = getClient();
   if (!client) {
-    return { verdict: "flag", reasoning: "AI unavailable — flagged for manual review", confidence: 0 };
+    return { verdict: "flag", reasoning: "AI unavailable — flagged for manual review", confidence: 0, unavailable: true };
   }
 
   try {
@@ -199,10 +202,11 @@ Be fair — if the follow-up response resolves your concern, pass it. If it does
 
     const text = response.content[0].type === "text" ? response.content[0].text : "";
     const parsed = JSON.parse(extractJson(text));
-    return { verdict: parsed.verdict, reasoning: parsed.reasoning, confidence: parsed.confidence };
+    if (!["pass", "flag", "fail"].includes(parsed.verdict) || typeof parsed.confidence !== "number") throw new Error("unreadable re-evaluation");
+    return { verdict: parsed.verdict, reasoning: String(parsed.reasoning ?? ""), confidence: parsed.confidence };
   } catch (err) {
     console.error("[AI-Chat] Re-evaluation error:", err);
-    return { verdict: "flag", reasoning: "Re-evaluation failed — flagged for manual review", confidence: 0 };
+    return { verdict: "flag", reasoning: "Re-evaluation failed — flagged for manual review", confidence: 0, unavailable: true };
   }
 }
 
@@ -244,7 +248,10 @@ Be thorough but fair. If the proof fundamentally shows the task was done, approv
 
     const text = response.content[0].type === "text" ? response.content[0].text : "";
     const parsed = JSON.parse(extractJson(text));
-    return { approved: parsed.approved, reasoning: parsed.reasoning, confidence: parsed.confidence };
+    // Only a real boolean decides. "false" as a string used to approve
+    // (FAVOUR13 round 2, finding 7); anything unreadable is "did not run".
+    if (typeof parsed.approved !== "boolean") throw new Error("unreadable mediation");
+    return { approved: parsed.approved, reasoning: String(parsed.reasoning ?? ""), confidence: Number(parsed.confidence) || 0 };
   } catch (err) {
     console.error("[AI-Chat] Dispute mediation error:", err);
     return { approved: false, reasoning: "Dispute mediation failed — defaulting to poster review", confidence: 0, unavailable: true };

@@ -73,6 +73,11 @@ export async function POST(
     }
   );
 
+  // The re-evaluation did not run. Nothing is applied and the follow-up stays
+  // pending, so the helper can try again (FAVOUR13 round 2, finding 10).
+  if (result.unavailable) {
+    return NextResponse.json({ error: "Re-evaluation is unavailable right now. Nothing was changed. Please try again later.", code: "reevaluation_unavailable" }, { status: 503 });
+  }
   // Only onto the proof that was evaluated (FAVOUR12 round 3, finding 3).
   const updated = await resolveFollowUp(id, result, { claimant: task.claimant, proofSubmissionId: task.proofSubmissionId ?? null });
   // The store refused the verdict (the favour changed while the model was
