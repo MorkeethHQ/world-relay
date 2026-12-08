@@ -110,7 +110,8 @@ vi.mock("@/lib/store", () => ({
   },
 }));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ ok: true }), getClientIp: () => "127.0.0.1" }));
-vi.mock("@/lib/session", () => ({ ownershipError: () => null, ownerRefusal: () => null, getAuthedAddress: () => null }));
+vi.mock("@/lib/session", () => ({ ownershipError: () => null, ownerRefusal: () => null, getAuthedAddress: vi.fn(() => null) }));
+import { getAuthedAddress } from "@/lib/session";
 const recordCompletion = vi.fn(async () => ({}));
 vi.mock("@/lib/reputation", () => ({
   recordCompletion: (...a: unknown[]) => (recordCompletion as (...x: unknown[]) => unknown)(...a),
@@ -449,4 +450,27 @@ describe("F. fee line on the pay screen", () => {
     expect(body.feeLine).toBe("Helper receives $0.975. FAVOUR fee 2.5% ($0.025) is taken at payout, never on deposit or refund.");
     expect(body.netToHelper).toBe("975000");
   });
+});
+
+it("shows a guest the paid status and keeps the FavourPots settlement private", async () => {
+  seed({ status: "completed", escrowTxHash: TX, settlementTx: TX, escrowV2PaidUsdc: 0.0975,
+    escrowV2Address: favourPotsAddress(), escrowV2Version: FAVOUR_POTS_VERSION });
+  chain.favour = { ...funded(), status: 2 };
+  const body = await (await get("fav-1")).json();
+  expect(body.record.status).toBe(2);
+  for (const key of ["paidUsdc", "netToHelper", "feeLine", "feeBps", "address", "favourId"]) {
+    expect(body).not.toHaveProperty(key);
+  }
+  expect(body.record).not.toHaveProperty("amount");
+});
+
+it("shows the poster the settled FavourPots split that a guest cannot see", async () => {
+  seed({ status: "completed", escrowTxHash: TX, settlementTx: TX, escrowV2PaidUsdc: 0.0975,
+    escrowV2Address: favourPotsAddress(), escrowV2Version: FAVOUR_POTS_VERSION });
+  chain.favour = { ...funded(), status: 2 };
+  const req = new NextRequest("http://localhost/api/escrow-v2?taskId=fav-1");
+  vi.mocked(getAuthedAddress).mockReturnValueOnce(POSTER);
+  const body = await (await GET(req as never)).json();
+  expect(body.netToHelper).toBe("97500");
+  expect(body.record.amount).toBe("100000");
 });

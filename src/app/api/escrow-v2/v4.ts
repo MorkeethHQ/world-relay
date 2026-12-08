@@ -116,20 +116,28 @@ export async function v4State(req: NextRequest, task: Task) {
   const gross = rec && rec.status !== FavourStatus.None ? rec.amount : usdToUnits(task.bountyUsdc);
   const me = getAuthedAddress(req, Date.now())?.toLowerCase();
   const party = !!me && [task.poster, task.claimant].some((w) => typeof w === "string" && w.toLowerCase() === me);
+  // Once a favour is paid or refunded, a guest or unrelated session sees the
+  // status only. The fee split, the exact amount and the slot stay with the parties.
+  const settled = rec?.status === FavourStatus.Released || rec?.status === FavourStatus.Refunded;
+  const showSettlement = party || !settled;
   return NextResponse.json({
     rail: FAVOUR_POTS_VERSION,
     ...(party && task.settlementTx && rec?.status === FavourStatus.Released && task.escrowV2PaidUsdc != null ? { paidUsdc: task.escrowV2PaidUsdc } : {}),
-    address,
-    favourId: id,
+    ...(showSettlement
+      ? {
+          address,
+          favourId: id,
+          feeBps,
+          feeLine: feeLine(gross, feeBps),
+          netToHelper: splitFee(gross, feeBps).net.toString(),
+        }
+      : {}),
     disclosure: FAVOUR_POTS_DISCLOSURE,
-    feeBps,
-    feeLine: feeLine(gross, feeBps),
-    netToHelper: splitFee(gross, feeBps).net.toString(),
     record:
       rec && rec.status !== FavourStatus.None
         ? {
             ...(party ? { funder: rec.funder, recipient: task.claimant ?? null } : {}),
-            amount: rec.amount.toString(),
+            ...(showSettlement ? { amount: rec.amount.toString() } : {}),
             deadline: rec.deadline.toString(),
             status: rec.status,
             refundable: rec.status === FavourStatus.Funded && nowS > rec.deadline,

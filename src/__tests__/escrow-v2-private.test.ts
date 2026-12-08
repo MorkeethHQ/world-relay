@@ -198,3 +198,33 @@ it("keeps a funded row with a missing legacy version on hold", async () => {
   expect((await GET(getReq("task-1", cookieFor(POSTER)))).status).toBe(409);
   expect((await POST(postReq({ taskId: "task-1", action: "prepare-refund" }, cookieFor(POSTER)))).status).toBe(409);
 });
+
+it("withholds settled payment details from guests and unrelated sessions", async () => {
+  chain.record!.status = 2;
+  for (const cookie of [null, cookieFor(STRANGER)]) {
+    const body = await (await GET(getReq("task-1", cookie))).json();
+    expect(body.record.status).toBe(2);
+    expect(body.record).not.toHaveProperty("amount");
+    expect(body).not.toHaveProperty("taskId");
+  }
+});
+
+it("withholds refunded payment details from guests and unrelated sessions too", async () => {
+  chain.record!.status = 3;
+  for (const cookie of [null, cookieFor(STRANGER)]) {
+    const body = await (await GET(getReq("task-1", cookie))).json();
+    expect(body.record.status).toBe(3);
+    expect(body.record).not.toHaveProperty("amount");
+    expect(body).not.toHaveProperty("address");
+    expect(body).not.toHaveProperty("taskId");
+  }
+});
+
+it("still shows a settled amount to every party of the favour", async () => {
+  chain.record!.status = 2;
+  for (const wallet of Object.values(PARTIES)) {
+    const body = await (await GET(getReq("task-1", cookieFor(wallet)))).json();
+    expect(body.record.amount).toBe("5000000");
+    expect(body.taskId).toBeTruthy();
+  }
+});

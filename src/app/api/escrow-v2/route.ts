@@ -97,6 +97,10 @@ function isParty(req: NextRequest, ...wallets: Array<string | null | undefined>)
   return !!me && wallets.some((w) => typeof w === "string" && w.toLowerCase() === me);
 }
 
+function isSettledV2(status: number | undefined): boolean {
+  return status === EscrowV2Status.Released || status === EscrowV2Status.Refunded;
+}
+
 export async function GET(req: NextRequest) {
   const appTaskId = req.nextUrl.searchParams.get("taskId");
   if (!appTaskId) {
@@ -142,16 +146,19 @@ export async function GET(req: NextRequest) {
   const record = await getEscrowV2Record(appTaskId, address);
   const nowS = BigInt(Math.floor(Date.now() / 1000));
   const isTaskParty = isParty(req, task?.poster, task?.claimant);
+  const isRecordParty = !!record && isParty(req, task?.poster, task?.claimant, record.funder, record.recipient);
+  // Once a favour is paid or refunded, a guest or unrelated session sees the
+  // status only. The exact amount and the contract slot stay with the parties.
+  const showSettlement = isTaskParty || isRecordParty || !isSettledV2(record?.status);
   return NextResponse.json({
     ...(isTaskParty && task?.settlementTx && record?.status === EscrowV2Status.Released && task.escrowV2PaidUsdc != null ? { paidUsdc: task.escrowV2PaidUsdc } : {}),
-    address,
-    taskId: escrowV2TaskId(appTaskId),
+    ...(showSettlement ? { address, taskId: escrowV2TaskId(appTaskId) } : {}),
     disclosure: ESCROW_V2_FUND_DISCLOSURE,
     record: record && {
-      ...(isParty(req, task?.poster, task?.claimant, record.funder, record.recipient)
+      ...(isRecordParty
         ? { funder: record.funder, recipient: record.recipient }
         : {}),
-      amount: record.amount.toString(),
+      ...(showSettlement ? { amount: record.amount.toString() } : {}),
       deadline: record.deadline.toString(),
       status: record.status,
       refundable: record.status === EscrowV2Status.Funded && nowS > record.deadline,
