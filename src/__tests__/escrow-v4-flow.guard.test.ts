@@ -524,3 +524,29 @@ it("treats a booked release receipt as settled even when the chain still reads f
   for (const key of ["netToHelper", "feeLine", "feeBps", "address", "favourId"]) expect(body).not.toHaveProperty(key);
   expect(body.record).not.toHaveProperty("amount");
 });
+
+// FAVOUR18 cold review R2-1 (9 Dec 2026): a failed chain read came back as
+// record: null, the same answer as "no escrow", so a closed favour whose deposit
+// confirmed late could say "No money moved" while the USDC was held.
+describe("R2-1. a failed chain read is never shown as no escrow", () => {
+  it("flags readFailed when the chain read fails", async () => {
+    seed({ status: "cancelled" });
+    chain.readFails = true;
+    const body = await (await get("fav-1")).json();
+    expect(body.readFailed).toBe(true);
+    expect(body.record).toBeNull();
+  });
+  it("no flag when the chain answers that there is no escrow", async () => {
+    seed({ status: "cancelled" });
+    const body = await (await get("fav-1")).json();
+    expect(body.readFailed).toBeUndefined();
+    expect(body.record).toBeNull();
+  });
+  it("no flag when the chain shows the deposit", async () => {
+    seed({ status: "cancelled" });
+    chain.favour = funded();
+    const body = await (await get("fav-1")).json();
+    expect(body.readFailed).toBeUndefined();
+    expect(body.record).toMatchObject({ status: 1 });
+  });
+});

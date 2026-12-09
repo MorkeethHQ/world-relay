@@ -151,6 +151,9 @@ export async function v4State(req: NextRequest, task: Task, recoveringBinding = 
         }
       : {}),
     disclosure: FAVOUR_POTS_DISCLOSURE,
+    // FAVOUR18 cold review R2-1: getFavourRecord returns null when the chain read
+    // fails. Say so, so no screen reads a failed read as "no money moved".
+    ...(id && !rec ? { readFailed: true } : {}),
     record:
       rec && rec.status !== FavourStatus.None
         ? {

@@ -4031,6 +4031,7 @@ function TaskDetail({
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((d) => {
         if (!live) return;
+        if (d?.readFailed) { setEscrowRecord("failed"); return; }
         const rec = d?.record;
         setEscrowRecord(rec ? { status: Number(rec.status), refundable: !!rec.refundable, deadline: String(rec.deadline) } : null);
       })
