@@ -64,3 +64,19 @@ describe("GET /api/me/favours", () => {
     expect(text).not.toContain("0xf");
   });
 });
+
+// Cold review 9 Dec: an old favour with held money dropped off a 30-row list,
+// and with it the only way back to Reclaim.
+import { myPostedFavours as listMine } from "@/lib/my-favours";
+describe("the funder's list keeps favours that need them", () => {
+  it("keeps an old held favour past the limit", () => {
+    const me = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const base = { poster: me, rewardType: "points", bountyUsdc: 0, status: "open", description: "x" };
+    const tasks = Array.from({ length: 5 }, (_, i) => ({ ...base, id: `new${i}`, createdAt: new Date(2026, 11, 9, i).toISOString() }));
+    tasks.push({ ...base, id: "old-held", rewardType: "usdc-v2", bountyUsdc: 1, status: "expired", escrowTxHash: "0xf", createdAt: new Date(2026, 0, 1).toISOString() } as never);
+    const out = listMine(tasks as never, me, 3);
+    expect(out.map((r) => r.id)).toContain("old-held");
+    expect(out.find((r) => r.id === "old-held")?.next).toBe("reclaim");
+    expect(out).toHaveLength(3);
+  });
+});

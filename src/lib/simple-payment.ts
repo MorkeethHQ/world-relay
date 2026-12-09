@@ -48,3 +48,31 @@ export function simplePaymentStep(
   if (task.status === "open") return "accept";
   return "wait";
 }
+
+/**
+ * FAVOUR18 cold review, finding 1. A closed favour's money story must come from
+ * the chain, not only the task row: a deposit can confirm after the app stopped
+ * waiting, and a refund can land without being booked. `chain` is the escrow
+ * record from GET /api/escrow-v2 (null = no escrow on chain), "loading" while
+ * it is read, or "failed" when it could not be read.
+ *
+ *   none     no escrow on chain: no money moved
+ *   held     funded on chain, before its deadline
+ *   reclaim  funded on chain, deadline passed: the funder can take it back
+ *   refunded the chain or the row says refunded
+ *   check    anything else: say we cannot tell, and point at the payment page
+ *   loading  still reading
+ */
+export type ClosedMoney = "none" | "held" | "reclaim" | "refunded" | "check" | "loading";
+export type ChainEscrow = { status: number; refundable: boolean; deadline: string } | null | "loading" | "failed";
+
+export function closedMoney(step: SimplePaymentStep | null, chain: ChainEscrow): ClosedMoney | null {
+  if (step === "refunded") return "refunded";
+  if (step !== "held" && step !== "closed") return null;
+  if (chain === "loading") return "loading";
+  if (chain === "failed") return "check";
+  if (chain === null) return step === "closed" ? "none" : "check";
+  if (chain.status === 3) return "refunded";
+  if (chain.status === 1) return chain.refundable ? "reclaim" : "held";
+  return "check";
+}

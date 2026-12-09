@@ -24,11 +24,18 @@ export function nextForPoster(task: Task, poster: string): MyFavourNext {
   }
 }
 
+// A favour that needs the funder (fund, pay, reclaim) is never cut by the limit:
+// for held money this list is the way back to the refund (cold review, 9 Dec).
+const NEEDS_YOU: MyFavourNext[] = ["fund", "pay", "reclaim"];
+
 export function myPostedFavours(tasks: Task[], me: string, limit = 30): MyFavour[] {
   const who = me.toLowerCase();
-  return tasks
+  const rows = tasks
     .filter((t) => t.poster?.toLowerCase() === who)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-    .slice(0, limit)
     .map((t) => ({ id: t.id, description: t.description, rewardType: t.rewardType, bountyUsdc: t.bountyUsdc, next: nextForPoster(t, me), createdAt: t.createdAt }));
+  const urgent = rows.filter((r) => NEEDS_YOU.includes(r.next));
+  const rest = rows.filter((r) => !NEEDS_YOU.includes(r.next)).slice(0, Math.max(0, limit - urgent.length));
+  const keep = new Set([...urgent, ...rest]);
+  return rows.filter((r) => keep.has(r));
 }

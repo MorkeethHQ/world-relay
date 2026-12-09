@@ -79,7 +79,7 @@ import { ProjectReviewCampaign } from "@/components/ProjectReviewCampaign";
 import { PROJECT_PROOF_ENTRY, isProjectProofEntry } from "@/lib/project-review-campaign";
 import { PENDING_WELCOME_KEY } from "@/components/Onboarding";
 import { threadSpeaker } from "@/lib/thread";
-import { simplePaymentStep } from "@/lib/simple-payment";
+import { closedMoney, simplePaymentStep, type ChainEscrow } from "@/lib/simple-payment";
 import { worldAppUrl } from "@/lib/world-app-link";
 
 // Fire-and-forget telemetry. The event name must be in CLIENT_EVENTS in
@@ -3943,7 +3943,8 @@ function TaskDetail({
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [claiming, setClaiming] = useState(false);
   const [claimNote, setClaimNote] = useState<string | null>(null);
-  const [escrowRecord, setEscrowRecord] = useState<{ deadline: string; refundable: boolean } | null>(null);
+  const [escrowRecord, setEscrowRecord] = useState<ChainEscrow>("loading");
+  const [fundTried, setFundTried] = useState(false);
   const [currentTask, setCurrentTask] = useState(task);
   const [chatInput, setChatInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -4019,16 +4020,24 @@ function TaskDetail({
     setClaiming(false);
   };
 
-  // Held money: the escrow's own deadline, read from the chain by the server.
+  // Closed or held money: the escrow's own state, read from the chain by the server.
+  // The task row alone can miss a deposit that confirmed late or a refund not yet booked.
+  const closedPaid = currentTask.rewardType === "usdc-v2" && (paymentStep === "held" || paymentStep === "closed");
   useEffect(() => {
-    if (paymentStep !== "held" || !isPoster) return;
+    if (!closedPaid) return;
     let live = true;
+    setEscrowRecord("loading");
     fetch(`/api/escrow-v2?taskId=${currentTask.id}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (live && d?.record?.deadline) setEscrowRecord({ deadline: d.record.deadline, refundable: !!d.record.refundable }); })
-      .catch(() => {});
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((d) => {
+        if (!live) return;
+        const rec = d?.record;
+        setEscrowRecord(rec ? { status: Number(rec.status), refundable: !!rec.refundable, deadline: String(rec.deadline) } : null);
+      })
+      .catch(() => { if (live) setEscrowRecord("failed"); });
     return () => { live = false; };
-  }, [paymentStep, isPoster, currentTask.id]);
+  }, [closedPaid, currentTask.id]);
+  const money = currentTask.rewardType === "usdc-v2" ? closedMoney(paymentStep, escrowRecord) : (paymentStep === "closed" ? "none" : null);
 
   const movePayment = async (kind: "fund" | "pay") => {
     if (!userId || paymentBusy) return;
@@ -4036,6 +4045,7 @@ function TaskDetail({
     const verify = kind === "fund" ? "verify-funded" : "verify-released";
     const doneKey = kind === "fund" ? "funded" : "released";
     setPaymentBusy(kind);
+    if (kind === "fund") setFundTried(true);
     setPaymentNote(null);
     try {
       const prep = await fetch("/api/escrow-v2", {
@@ -4180,20 +4190,27 @@ function TaskDetail({
               </p>
             )}
             {paymentStep === "done" && <p className="text-xs text-gray-500">Payment settled. This favour is done.</p>}
-            {paymentStep === "held" && (isPoster ? (
+            {money === "loading" && <p className="text-xs text-gray-500">Checking the payment on World Chain...</p>}
+            {money === "none" && <p className="text-xs text-gray-500">This favour closed before it was funded. No money moved.</p>}
+            {(money === "held" || money === "reclaim") && (isPoster ? (
               <>
                 <p className="text-xs text-gray-500">
-                  {escrowRecord?.refundable
+                  {money === "reclaim"
                     ? `Nobody was paid. Your $${currentTask.bountyUsdc} USDC is ready to come back to you.`
-                    : `Nobody was paid. Your $${currentTask.bountyUsdc} USDC stays held on World Chain${escrowRecord ? ` until ${new Date(Number(escrowRecord.deadline) * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : ""}. Then you can reclaim it.`}
+                    : `Nobody was paid. Your $${currentTask.bountyUsdc} USDC stays held on World Chain until ${typeof escrowRecord === "object" && escrowRecord ? new Date(Number(escrowRecord.deadline) * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "its deadline"}. Then you can reclaim it.`}
                 </p>
-                {escrowRecord?.refundable && <a href={`/task/${currentTask.id}`} className="w-full min-h-[48px] rounded-xl bg-gray-900 text-white text-sm font-semibold flex items-center justify-center">Reclaim your USDC</a>}
+                {money === "reclaim" && <a href={`/task/${currentTask.id}`} className="w-full min-h-[48px] rounded-xl bg-gray-900 text-white text-sm font-semibold flex items-center justify-center">Reclaim your USDC</a>}
               </>
             ) : (
               <p className="text-xs text-gray-500">This favour closed without a payment. The USDC goes back to the person who asked.</p>
             ))}
-            {paymentStep === "refunded" && <p className="text-xs text-gray-500">{isPoster ? `Refunded. $${currentTask.bountyUsdc} USDC went back to your wallet.` : "Refunded. The USDC went back to the person who asked."}</p>}
-            {paymentStep === "closed" && <p className="text-xs text-gray-500">This favour closed before it was funded. No money moved.</p>}
+            {money === "refunded" && <p className="text-xs text-gray-500">{isPoster ? `Refunded. $${currentTask.bountyUsdc} USDC went back to your wallet.` : "Refunded. The USDC went back to the person who asked."}</p>}
+            {money === "check" && (
+              <>
+                <p className="text-xs text-gray-500">We could not read this payment on World Chain. Open the payment page to see where the USDC is.</p>
+                <a href={`/task/${currentTask.id}`} className="w-full min-h-[48px] rounded-xl border border-gray-300 text-sm font-semibold flex items-center justify-center">Open the payment page</a>
+              </>
+            )}
             {paymentNote && <p role="status" className="text-xs text-gray-600">{paymentNote}</p>}
           </section>
         )}
@@ -4625,7 +4642,7 @@ function TaskDetail({
             No window.confirm here: World App's webview suppresses native
             dialogs, which made this button a silent no-op (Oscar, 2026-07-31).
             Two-tap confirm instead, and failures are surfaced, never swallowed. */}
-        {isPoster && (currentTask.status === "open" || currentTask.status === "claimed") && !(currentTask.rewardType === "usdc-v2" && currentTask.escrowTxHash) && (
+        {isPoster && (currentTask.status === "open" || currentTask.status === "claimed") && !(currentTask.rewardType === "usdc-v2" && (currentTask.escrowTxHash || fundTried || paymentBusy)) && (
           <div className="flex flex-col gap-2">
             <button
               onClick={async () => {

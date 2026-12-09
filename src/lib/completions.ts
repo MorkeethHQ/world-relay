@@ -50,6 +50,7 @@ export type Contribution = {
   // paidUsdc is the payout recorded on the task (after fee), or null while pending.
   paidFavour?: boolean;
   paidUsdc?: number | null;
+  paidState?: "paid" | "pending" | "refunded";
 };
 
 export function completedClaimantsKey(taskId: string): string {

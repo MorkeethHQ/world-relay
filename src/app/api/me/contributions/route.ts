@@ -8,8 +8,9 @@ import { getTask } from "@/lib/store";
 async function withPayout(c: Contribution, me: string): Promise<Contribution> {
   const task = await getTask(c.taskId).catch(() => null);
   if (!task || task.rewardType !== "usdc-v2" || task.claimant?.toLowerCase() !== me.toLowerCase()) return c;
+  if (task.escrowV2RefundTx) return { ...c, paidFavour: true, paidUsdc: null, paidState: "refunded" };
   const paid = !!task.settlementTx && typeof task.escrowV2PaidUsdc === "number";
-  return { ...c, paidFavour: true, paidUsdc: paid ? task.escrowV2PaidUsdc! : null };
+  return { ...c, paidFavour: true, paidUsdc: paid ? task.escrowV2PaidUsdc! : null, paidState: paid ? "paid" : "pending" };
 }
 
 // GET /api/me/contributions -> the signed-in person's own completed favours,

@@ -101,3 +101,32 @@ describe("FAVOUR18: money that is held, refunded or never moved is not 'done'", 
     expect(simplePaymentStep(paid(), null)).toBe("accept");
   });
 });
+
+// FAVOUR18 cold review, finding 1 (9 Dec 2026): "No money moved" was shown from
+// the task row alone. A deposit that confirmed after the app stopped waiting,
+// then a cancel, left USDC in escrow under that line.
+import { closedMoney } from "@/lib/simple-payment";
+describe("FAVOUR18 review: a closed favour's money comes from the chain", () => {
+  const funded = { status: 1, refundable: false, deadline: "1800000000" };
+  it("never says no money moved while the chain shows a deposit", () => {
+    expect(closedMoney("closed", funded)).toBe("held");
+    expect(closedMoney("closed", { ...funded, refundable: true })).toBe("reclaim");
+  });
+  it("says no money moved only when the chain shows no escrow", () => {
+    expect(closedMoney("closed", null)).toBe("none");
+    expect(closedMoney("closed", "failed")).toBe("check");
+    expect(closedMoney("closed", "loading")).toBe("loading");
+  });
+  it("a refund on chain reads as refunded even before the row books it", () => {
+    expect(closedMoney("held", { status: 3, refundable: false, deadline: "1" })).toBe("refunded");
+  });
+  it("held with an unreadable or released chain says check, never a promise", () => {
+    expect(closedMoney("held", "failed")).toBe("check");
+    expect(closedMoney("held", null)).toBe("check");
+    expect(closedMoney("held", { status: 2, refundable: false, deadline: "1" })).toBe("check");
+  });
+  it("leaves live steps alone", () => {
+    expect(closedMoney("pay", funded)).toBeNull();
+    expect(closedMoney("done", funded)).toBeNull();
+  });
+});
