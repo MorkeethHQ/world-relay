@@ -1,3 +1,4 @@
+import { hasPrivateProof } from "./task-visibility";
 import type { Task } from "./types";
 import { getRedis } from "./redis";
 import { awardPoints } from "./proof-of-favour";
@@ -83,6 +84,7 @@ function readableTextProof(t: Task): boolean {
 export function juryPool(tasks: Task[], judge: string | null): Task[] {
   return tasks.filter(
     (t) =>
+      !hasPrivateProof(t) &&
       t.status === "completed" &&
       (!!t.proofImageUrl || readableTextProof(t)) &&
       t.verificationResult?.verdict === "pass" &&

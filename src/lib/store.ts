@@ -237,6 +237,7 @@ export async function createTask(input: {
     // minted unfunded money favours promising a funding flow that no longer
     // exists. Points is the only honest default now.
     rewardType: input.rewardType || (CUSTODY_RETIRED ? "points" : "usdc"),
+    firstClaimAvailable: input.rewardType === "usdc-v2" ? true : undefined,
     donOnChainId: input.donOnChainId ?? null,
     donStakeTxHash: null,
     claimantVerification: null,
@@ -383,13 +384,20 @@ export async function cancelTask(id: string, poster: string): Promise<Task | nul
   });
 }
 
+type ClaimFunding = Pick<Task, "rewardType" | "escrowV2Address" | "escrowV2Version" | "escrowTxHash" | "bountyUsdc">;
+
+function sameClaimFunding(row: Task, observed?: ClaimFunding): boolean {
+  if (!observed || (row.rewardType !== "usdc-v2" && observed.rewardType !== "usdc-v2")) return true;
+  return row.rewardType === observed.rewardType && sameEscrowFunding(row, observed);
+}
+
 export async function claimTask(
   id: string,
   claimant: string,
   verificationLevel?: "orb" | "device" | "wallet" | null,
   // The wallet a bound v2/v3 escrow on this row pays, read from the chain by
   // the caller. Without it a funded bound row refuses every claim.
-  opts?: { boundPayee?: string | null },
+  opts?: { boundPayee?: string | null; funding?: ClaimFunding },
 ): Promise<Task | null> {
   const redis = getRedis();
   if (!redis) return null;
@@ -404,7 +412,7 @@ export async function claimTask(
       if (task.poster === claimant) return false;
       // Reject if this claimant previously failed verification on this task
       if (await redis.sismember(`failed_claimants:${id}`, claimant)) return false;
-      if (!canPayClaimant(task, claimant, opts?.boundPayee)) return false;
+      if (!sameClaimFunding(task, opts?.funding) || !canPayClaimant(task, claimant, opts?.boundPayee)) return false;
       startClaim(task, claimant, verificationLevel);
       return true;
     });
@@ -420,6 +428,7 @@ function sameHolder(a: string | null | undefined, b: string | null | undefined):
 // A new claim: a new claim id. Everything an earlier claim left on the row
 // (a proof id, a follow-up, a prepared payment) is not carried over.
 function startClaim(task: Task, claimant: string, verificationLevel?: "orb" | "device" | "wallet" | null): void {
+  if (task.rewardType === "usdc-v2") task.firstClaimAvailable = false;
   task.claimant = claimant;
   task.status = "claimed";
   task.claimantVerification = verificationLevel ?? null;
@@ -451,10 +460,15 @@ function endClaim(task: Task): void {
 // the chain by the caller (FAVOUR13 review, finding 3). boundEscrowOpen is in
 // lib/claim-epoch.ts.
 function canPayClaimant(task: Task, claimant: string, boundPayee: string | null | undefined): boolean {
-  if (task.rewardType === "usdc-v2" && (task.escrowV2RefundTx || task.settlementTx ||
-      (task.escrowV2Version === 4 && task.escrowTxHash && !task.claimant && !!task.claimedAt) ||
-      (task.escrowTxHash && !hasEscrowBinding(task)))) return false;
-  return !boundEscrowOpen(task) || sameHolder(claimant, boundPayee);
+  if (task.rewardType !== "usdc-v2") return true;
+  if (task.escrowV2RefundTx || task.settlementTx || (task.escrowTxHash && !hasEscrowBinding(task))) return false;
+  if (boundEscrowOpen(task)) return sameHolder(claimant, boundPayee);
+  if (task.claimant) return true;
+  // Old rows may have lost both the first helper and the funding fields.
+  // Empty fields alone cannot establish that the favour was never held.
+  if (task.firstClaimAvailable == null) return false;
+  if (task.escrowV2Version === 4 && task.escrowTxHash) return task.firstClaimAvailable && !task.claimedAt;
+  return true;
 }
 
 export async function submitProof(
@@ -464,8 +478,13 @@ export async function submitProof(
   proofImages?: string[] | null,
   submitter?: string | null,
   verificationLevel?: "orb" | "device" | "wallet" | null,
-  // claimId: the claim the caller read. The proof is saved only into that claim.
-  opts?: { boundPayee?: string | null; claimId?: string | null; status?: Task["status"] },
+  opts?: {
+    boundPayee?: string | null;
+    claimId?: string | null;
+    status?: Task["status"];
+    previousProof?: DecidedProof & { resetId?: string };
+    funding?: ClaimFunding;
+  },
 ): Promise<Task | null> {
   const redis = getRedis();
   // The same lock as claimTask (FAVOUR12 round 2, finding 1). Each writes the
@@ -487,8 +506,11 @@ export async function submitProof(
       if (task.status === "claimed" && submitter && !sameHolder(task.claimant, submitter)) return false;
       if (opts?.status !== undefined && task.status !== opts.status) return false;
       if (opts?.claimId !== undefined && (task.claimId ?? null) !== opts.claimId) return false;
+      const previous = opts?.previousProof;
+      if (previous && ((task.proofSubmissionId ?? null) !== previous.proofSubmissionId ||
+          task.proofResetId !== previous.resetId || task.claimant?.toLowerCase() !== previous.claimant?.toLowerCase())) return false;
       if (task.hiddenAt && !sameHolder(task.claimant, submitter)) return false;
-      if (!canPayClaimant(task, submitter ?? "", opts?.boundPayee)) return false;
+      if (!sameClaimFunding(task, opts?.funding) || !canPayClaimant(task, submitter ?? "", opts?.boundPayee)) return false;
       if (task.status === "open") {
         // An open task has no claimant yet. Proof may attach only if the submitter
         // is claiming it in the same step (verify-proof always passes a submitter;
@@ -597,6 +619,7 @@ export async function completeTask(
 // The declined proof's id goes too (FAVOUR13 review, finding 1): an in-flight
 // follow-up or decision names that id, and must find nothing to act on.
 function keepBoundClaimant(task: Task): void {
+  task.proofResetId = crypto.randomUUID();
   task.status = "claimed";
   task.proofImageUrl = null;
   task.proofImages = null;
@@ -662,27 +685,21 @@ export async function markSettled(id: string, forwardTx: string): Promise<Task |
 
 export async function markEscrowV2Funded(
   id: string,
-  // On a bound rail, the wallet the contract pays.
-  info: { contractAddress: string; version: number; fundTxHash: string; boundRecipient?: string }
+  info: { contractAddress: string; version: number; fundTxHash: string },
+  observed?: Task,
 ): Promise<Task | null> {
   let already: Task | null = null;
   const task = await mutateTask(id, (row) => {
     if (row.rewardType !== "usdc-v2") return false;
+    if (observed && (row.poster !== observed.poster || !sameEscrowFunding(row, observed))) return false;
     // Idempotent: a second verified fund report for the same task changes nothing.
     if (row.escrowTxHash && hasEscrowBinding(row)) { already = row; return false; }
     if (row.escrowV2RefundTx || row.settlementTx) return false;
     if (row.escrowV2Address && row.escrowV2Address.toLowerCase() !== info.contractAddress.toLowerCase()) return false;
     if (row.escrowV2Version != null && row.escrowV2Version !== info.version) return false;
-    // The escrow is on chain either way, so it is booked (the refund path needs
-    // it). If the wallet it pays no longer holds the favour, that claim ends:
-    // only the paid wallet may take it again (claimTask).
-    if (row.claimant && info.boundRecipient !== undefined && !sameHolder(row.claimant, info.boundRecipient)) {
-      const wasClaimed = row.status === "claimed";
-      const status = row.status;
-      endClaim(row);
-      if (!wasClaimed) row.status = status;
-      row.pendingRelease = false;
-    }
+    // Book the deposit for refund even if a historical holder differs from
+    // the contract recipient. Keep that holder. Neither person can submit a
+    // payable proof on the mismatched row.
     row.escrowTxHash = info.fundTxHash;
     row.escrowV2Address = info.contractAddress;
     row.escrowV2Version = info.version;

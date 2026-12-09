@@ -13,7 +13,11 @@ const mem = vi.hoisted(() => ({ current: null as any, onFirstRead: null as null 
 const chain = vi.hoisted(() => ({
   v2Recipient: null as string | null,
   v2ReadFails: false,
+  v2Status: 1,
   favour: null as any,
+  fundTx: null as string | null,
+  releaseTx: null as string | null,
+  payout: null as object | null,
 }));
 
 vi.mock("@/lib/redis", () => ({ getRedis: () => mem.current!.client }));
@@ -28,21 +32,30 @@ vi.mock("@/lib/notifications", () => ({ notifyTaskClaimed: async () => {}, notif
 vi.mock("@/lib/notifications-store", () => ({ addNotification: async () => {} }));
 vi.mock("@/lib/sse", () => ({ broadcastEvent: () => {} }));
 vi.mock("@/lib/proof-of-favour", () => ({ recordFavourClaimed: async () => {}, recordFundingReward: async () => {}, recordFavourCompleted: async () => {}, completionPointsFor: () => 10 }));
+vi.mock("@/lib/campaign-unlock", () => ({ retryPendingUnlocks: async () => ({ retried: 0, settled: 0 }) }));
+vi.mock("@/lib/reputation", () => ({ recordCompletion: async () => {}, getReputation: async () => ({ currentStreak: 0 }) }));
 vi.mock("@/lib/contribution-responses", () => ({ campaignIntakePaused: async () => false }));
 vi.mock("@/lib/escrow-v2", async (orig) => {
   const actual = await orig<typeof import("@/lib/escrow-v2")>();
   return {
     ...actual,
+    findEscrowV2EventTx: async (_id: string, topic: string) => topic === actual.ESCROW_V2_EVENT_FUNDED ? chain.fundTx : chain.releaseTx,
+    verifyEscrowV2Receipt: async (hash: string) => hash === chain.fundTx,
     getEscrowV2Record: vi.fn(async () => chain.v2ReadFails ? null
-      : { status: 1, recipient: chain.v2Recipient ?? "0x" + "00".repeat(20), funder: POSTER, amount: BigInt(5_000_000), deadline: BigInt(9_999_999_999) }),
+      : { status: chain.v2Status, recipient: chain.v2Recipient ?? "0x" + "00".repeat(20), funder: POSTER, amount: BigInt(5_000_000), deadline: BigInt(9_999_999_999) }),
   };
 });
 vi.mock("@/lib/favour-pots", async (orig) => {
   const actual = await orig<typeof import("@/lib/favour-pots")>();
-  return { ...actual, getFavourRecord: vi.fn(async () => chain.favour) };
+  return {
+    ...actual, getFavourRecord: vi.fn(async () => chain.favour),
+    findPotsEventTx: async (topic: string) => topic === actual.EVENT_FAVOUR_FUNDED ? chain.fundTx : chain.releaseTx,
+    verifyPotsReceipt: async (hash: string) => hash === chain.fundTx,
+    readFavourPayout: async () => chain.payout,
+  };
 });
 
-import { createTask, claimTask, submitProof, completeTask, setFollowUp, resolveFollowUp, posterConfirm, getTask, lockPaymentClaim, markEscrowV2Settled, releaseUncheckedProof } from "@/lib/store";
+import { createTask, claimTask, submitProof, completeTask, setFollowUp, resolveFollowUp, posterConfirm, getTask, lockPaymentClaim, markEscrowV2Settled, releaseUncheckedProof, markEscrowV2Funded } from "@/lib/store";
 import { GET as getProofImage } from "@/app/api/tasks/[id]/proof-image/route";
 import { GET as readThread } from "@/app/api/tasks/[id]/messages/route";
 import { POST as postCommand } from "@/app/api/tasks/[id]/command/route";
@@ -69,7 +82,8 @@ beforeEach(() => {
   process.env.SESSION_ENFORCE = "true";
   mem.current = createMemoryRedis();
   mem.onFirstRead = null;
-  chain.v2Recipient = null; chain.v2ReadFails = false; chain.favour = null;
+  chain.fundTx = null; chain.releaseTx = null; chain.payout = null;
+  chain.v2Recipient = null; chain.v2ReadFails = false; chain.v2Status = 1; chain.favour = null;
   // Run a hook right after the next read of a task row, by either read path.
   const c = mem.current.client;
   const get = c.get, ev = c.eval;
@@ -79,7 +93,7 @@ beforeEach(() => {
 });
 
 async function newTask(extra: Record<string, unknown> = {}) {
-  const t = await createTask({ poster: POSTER, description: "TEST DATA favour", location: "x", bountyUsdc: 5, deadlineHours: 24, rewardType: "points" } as any);
+  const t = await createTask({ poster: POSTER, description: "TEST DATA favour", location: "x", bountyUsdc: 5, deadlineHours: 24, rewardType: extra.rewardType ?? "points" } as any);
   if (Object.keys(extra).length) await put(t.id, { ...(await row(t.id)), ...extra });
   return t.id;
 }
@@ -247,6 +261,14 @@ describe("finding 3: a reopened bound escrow refuses a helper it cannot pay", ()
     expect((await claim(id, ANA)).status).toBe(200);
   });
 
+  it("refuses a first claim on a refunded bound deposit", async () => {
+    const id = await newTask(boundFunded);
+    chain.v2Recipient = ANA;
+    chain.v2Status = 3;
+    expect((await claim(id, ANA)).status).toBe(409);
+    expect((await getTask(id))!.claimant).toBeNull();
+  });
+
   it("a failed chain read refuses the claim", async () => {
     const id = await newTask(boundFunded);
     chain.v2ReadFails = true;
@@ -397,4 +419,122 @@ it("streams a paid review image to its parties only", async () => {
   const own = await getProofImage(new NextRequest(url, { headers: { cookie: cookie(POSTER) } }), context);
   expect(own.status).toBe(200);
   expect(own.headers.get("Cache-Control")).toBe("private, no-store");
+});
+
+it("keeps a funded decline when a replacement was already waiting to be saved", async () => {
+  const { id, decided } = await flaggedWithFollowUp(potsFunded);
+  const observed = (await getTask(id))!;
+  const expectation = { status: observed.status, claimId: observed.claimId ?? null, previousProof: decided };
+  mem.onFirstRead = async () => { await posterConfirm(id, false, decided); };
+  expect(await submitProof(id, null, "Waiting replacement", null, ANA, undefined, expectation)).toBeNull();
+  expect(await getTask(id)).toMatchObject({ status: "claimed", claimant: ANA, proofNote: null });
+});
+
+it("keeps private images out of historical jury cards", async () => {
+  const privateId = await newTask({ ...potsFunded, companyCampaignId: "test-review", proofImageUrl: "https://example.test/fixture" });
+  const publicId = await newTask({ proofImageUrl: "data:image/jpeg;base64,AAAA" });
+  for (const [card, id] of [["private", privateId], ["public", publicId]]) {
+    await import("@/lib/jury").then(({ persistCardAnswer }) => persistCardAnswer(card, {
+      judge: null, proofTaskId: id, descTaskId: id, isMatch: true,
+    }));
+  }
+  const { GET } = await import("@/app/api/jury/card/[cardId]/image/route");
+  const read = (cardId: string) => GET(new NextRequest(`http://localhost/api/jury/card/${cardId}/image`), {
+    params: Promise.resolve({ cardId }),
+  });
+  const response = await read("private");
+  expect(response.status).toBe(404);
+  expect(response.headers.get("location")).toBeNull();
+  expect((await read("public")).status).toBe(200);
+});
+
+it("holds an open historical funded FavourPots row without first-claim evidence", async () => {
+  const id = await newTask({ ...potsFunded, firstClaimAvailable: undefined });
+  expect(await claimTask(id, ANA)).toBeNull();
+  expect(await submitProof(id, null, "Attempted replacement", null, ANA)).toBeNull();
+});
+
+it("books a historic bound deposit without clearing its current helper", async () => {
+  const id = await newTask({ rewardType: "usdc-v2", claimant: ANA, status: "claimed" });
+  const funding = { contractAddress: ESCROW, version: 3, fundTxHash: FUND_TX, boundRecipient: BEN };
+  const result = await markEscrowV2Funded(id, funding);
+  expect(result).toMatchObject({ claimant: ANA, status: "claimed", escrowTxHash: FUND_TX });
+  expect(await submitProof(id, null, "Revision", null, ANA, undefined, { boundPayee: BEN })).toBeNull();
+  expect(await claimTask(id, BEN, undefined, { boundPayee: BEN })).toBeNull();
+});
+
+it("allows a confirmed first FavourPots claim and keeps the helper", async () => {
+  const id = await newTask(potsFunded);
+  chain.favour = {
+    status: FavourStatus.Funded, funder: POSTER, amount: BigInt(5_000_000),
+    token: (await import("@/lib/contracts")).USDC_ADDRESS,
+  };
+  const request = new NextRequest(`http://localhost/api/tasks/${id}/claim`, {
+    method: "POST", headers: { cookie: cookie(ANA) }, body: JSON.stringify({ claimant: ANA }),
+  });
+  const result = await claimRoute(request, { params: Promise.resolve({ id }) });
+  expect(result.status).toBe(200);
+  expect(await getTask(id)).toMatchObject({ claimant: ANA, firstClaimAvailable: false });
+});
+
+it("refuses a chat claim when the FavourPots deposit is closed", async () => {
+  const id = await newTask(potsFunded);
+  chain.favour = { status: FavourStatus.Refunded };
+  const { processIncomingMessage } = await vi.importActual<typeof import("@/lib/xmtp-commands")>("@/lib/xmtp-commands");
+  expect(await processIncomingMessage(id, ANA, "claim")).toMatch(/Payment could not be verified/);
+  expect((await getTask(id))!.claimant).toBeNull();
+});
+
+it("asks a pending claimant to recheck when the funding record changes before the write", async () => {
+  const id = await newTask({ rewardType: "usdc-v2" });
+  const observed = (await getTask(id))!;
+  mem.onFirstRead = async () => {
+    await markEscrowV2Funded(id, { contractAddress: ESCROW, version: 4, fundTxHash: FUND_TX });
+  };
+  const expectation = { boundPayee: null, funding: observed };
+  expect(await claimTask(id, ANA, undefined, expectation)).toBeNull();
+  expect(await getTask(id)).toMatchObject({ claimant: null, escrowTxHash: FUND_TX });
+});
+
+it("holds an open historical USDC row with no surviving funding or first-claim fields", async () => {
+  const id = await newTask({ rewardType: "usdc-v2", firstClaimAvailable: undefined });
+  expect(await claimTask(id, ANA)).toBeNull();
+  expect(await submitProof(id, null, "Attempted replacement", null, ANA)).toBeNull();
+});
+
+it.each([3, 4])("books a confirmed approved release with a missing rail-%i binding field", async (version) => {
+  const funded = version === 3 ? boundFunded : potsFunded;
+  const claimId = "historical-claim";
+  const proofSubmissionId = "historical-proof";
+  const id = await newTask({
+    ...funded,
+    ...(version === 3 ? { escrowV2Address: null } : { escrowV2Version: null }),
+    status: "completed", claimant: ANA, claimId, proofSubmissionId,
+    verificationResult: { ...flag, verdict: "pass" },
+    paymentClaim: { claimId, proofSubmissionId, recipient: ANA, at: 1 },
+  });
+  const { USDC_ADDRESS } = await import("@/lib/contracts");
+  chain.v2Status = 2;
+  chain.v2Recipient = ANA;
+  chain.favour = { status: FavourStatus.Released, funder: POSTER, token: USDC_ADDRESS, amount: BigInt(5_000_000), feeBps: 250 };
+  chain.fundTx = FUND_TX;
+  chain.releaseTx = "0x" + "ef".repeat(32);
+  chain.payout = { recipient: ANA, net: BigInt(4_875_000), fee: BigInt(125_000) };
+  // An issued target recovers the missing field while the paid receipt still
+  // has to match the chain and the approval. No wallet or transfer is called.
+  await mem.current!.client.set(`escrow-funding-intent:${id}`, { address: ESCROW, version });
+
+  const { GET } = await import("@/app/api/cron/reconcile-settlements/route");
+  vi.stubEnv("CRON_SECRET", "fixture-cron");
+  try {
+    const response = await GET(new NextRequest("http://localhost/api/cron/reconcile-settlements", {
+      headers: { authorization: "Bearer fixture-cron" },
+    }));
+    expect((await response.json()).settledTaskIds).toContain(id);
+    expect(await getTask(id)).toMatchObject({
+      escrowV2Version: version, escrowV2Address: ESCROW, escrowTxHash: FUND_TX, settlementTx: chain.releaseTx,
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

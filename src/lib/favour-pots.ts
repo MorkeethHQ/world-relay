@@ -266,7 +266,7 @@ export async function findPotsEventTx(
   address = favourPotsAddress()
 ): Promise<string | null> {
   try {
-    return await scanEscrowEvent(publicClient(), address, topic0, topic1, topic0 !== EVENT_FAVOUR_FUNDED);
+    return await scanEscrowEvent(publicClient(), address, topic0, topic1, true);
   } catch {
     return null;
   }

@@ -365,6 +365,68 @@ async function forwardPayout(
   }
 }
 
+type LegacyReleaseAttempt = {
+  hash: `0x${string}`;
+  bytes: `0x${string}`;
+  nonce: number;
+  signer: string;
+  recipient: string;
+};
+
+async function clearLegacyRelease(redis: NonNullable<ReturnType<typeof getRedis>>, key: string, attempt: LegacyReleaseAttempt) {
+  await redis.eval(`
+    local raw = redis.call('GET', KEYS[1])
+    if raw and cjson.decode(raw).hash == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+    return 0
+  `, [key], [attempt.hash]);
+}
+
+async function finishLegacyRelease(
+  onChainId: number, recipient: `0x${string}`, attempt: LegacyReleaseAttempt,
+  wallet: Wallet, pub: PubClient, redis: NonNullable<ReturnType<typeof getRedis>>, key: string, fresh: boolean,
+): Promise<string | null> {
+  if (attempt.recipient !== recipient.toLowerCase() || attempt.signer !== wallet.account.address.toLowerCase() ||
+      keccak256(attempt.bytes) !== attempt.hash) return null;
+  let receipt;
+  if (fresh) {
+    await wallet.client.sendRawTransaction({ serializedTransaction: attempt.bytes });
+    receipt = await pub.waitForTransactionReceipt({ hash: attempt.hash });
+  } else {
+    try {
+      receipt = await pub.getTransactionReceipt({ hash: attempt.hash });
+    } catch {
+      // A receipt can be missing even after funds moved. Retry with a new
+      // nonce only if the saved nonce is spent and the same finalized block
+      // still shows this escrow held by the relayer.
+      const finalized = await pub.getBlock({ blockTag: "finalized" }).catch(() => null);
+      if (finalized?.number != null && Number.isSafeInteger(attempt.nonce)) {
+        const blockNumber = finalized.number;
+        const count = await pub.getTransactionCount({ address: wallet.account.address, blockNumber });
+        if (count > attempt.nonce) {
+          const record = await pub.readContract({
+            address: ESCROW_ADDRESS, abi: ESCROW_ABI, functionName: "getTask", args: [BigInt(onChainId)], blockNumber,
+          });
+          if (record.status === 1 && record.claimant.toLowerCase() === attempt.signer) {
+            await clearLegacyRelease(redis, key, attempt);
+          }
+          return null;
+        }
+      }
+      await wallet.client.sendRawTransaction({ serializedTransaction: attempt.bytes }).catch(() => null);
+      return null;
+    }
+  }
+  if (receipt.transactionHash.toLowerCase() !== attempt.hash.toLowerCase()) return null;
+  if (receipt.status === "reverted") {
+    await clearLegacyRelease(redis, key, attempt);
+    return null;
+  }
+  if (receipt.status !== "success") return null;
+  const state: SettlementState = { released: true, forwarded: false, forwardTx: null, forwardRecipient: attempt.recipient };
+  await redis.set(`settle:${onChainId}`, JSON.stringify(state), { nx: true });
+  return forwardPayout(onChainId, recipient, wallet, pub);
+}
+
 export async function releaseEscrow(onChainId: number, recipientAddress?: string | null): Promise<string | null> {
   const wallet = getWalletClient();
   if (!wallet) {
@@ -389,17 +451,15 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
   // this lock ever lapses (px) mid-settlement.
   const redis = getRedis();
   const lockKey = `settle:lock:${onChainId}`;
-  if (redis) {
-    const got = await redis.set(lockKey, "1", { nx: true, px: 120_000 });
-    if (!got) {
-      console.error(`[Escrow] Task ${onChainId}: settlement already in progress, skipping concurrent release`);
-      return null;
-    }
-  }
+  if (!redis) return null;
+  const got = await redis.set(lockKey, "1", { nx: true, px: 120_000 });
+  if (!got) return null;
 
   try {
     const pub = getPublicClient();
-    const state = await loadSettlement(onChainId);
+    const raw = await redis.get<SettlementState | string>(`settle:${onChainId}`);
+    const state = typeof raw === "string" ? JSON.parse(raw) as SettlementState : raw;
+    if (state?.forwardRecipient && state.forwardRecipient !== recipient.toLowerCase()) return null;
 
     // Already fully settled in a prior attempt: return the confirmed forward tx.
     if (state?.released && state.forwarded && state.forwardTx) {
@@ -410,6 +470,11 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
     if (state?.released && !state.forwarded) {
       return await forwardPayout(onChainId, recipient, wallet, pub);
     }
+
+    const attemptKey = `settle:release:${onChainId}`;
+    const saved = await redis.get<LegacyReleaseAttempt | string>(attemptKey);
+    const attempt = typeof saved === "string" ? JSON.parse(saved) as LegacyReleaseAttempt : saved;
+    if (attempt) return await finishLegacyRelease(onChainId, recipient, attempt, wallet, pub, redis, attemptKey, false);
 
     const onChainTask = await pub.readContract({
       address: ESCROW_ADDRESS,
@@ -454,33 +519,23 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
       }
     }
 
-    const hash = await wallet.client.writeContract({
-      address: ESCROW_ADDRESS,
-      abi: ESCROW_ABI,
-      functionName: "releasePayment",
-      args: [BigInt(onChainId)],
-    });
+    const data = encodeFunctionData({ abi: ESCROW_ABI, functionName: "releasePayment", args: [BigInt(onChainId)] });
+    const request = await wallet.client.prepareTransactionRequest({ to: ESCROW_ADDRESS, data });
+    if (request.nonce == null) return null;
+    const bytes = await wallet.client.signTransaction(request);
+    const release: LegacyReleaseAttempt = {
+      hash: keccak256(bytes), bytes, nonce: request.nonce, signer: relayer, recipient: recipient.toLowerCase(),
+    };
 
-    // A reverted releasePayment must NOT proceed to the USDC forward — otherwise
-    // the relayer pays out of its own pocket while the bounty stays in escrow.
-    const releaseRcpt = await pub.waitForTransactionReceipt({ hash });
-    if (releaseRcpt.status !== "success") {
-      console.error(`[Escrow] Task ${onChainId}: releasePayment ${hash} reverted, not forwarding`);
-      return null;
-    }
-
-    // Persist that the release is done BEFORE forwarding, so a forward failure
-    // is recoverable and never reported as paid.
-    await saveSettlement(onChainId, { released: true, forwarded: false, forwardTx: null });
-
-    // Forward USDC to the actual user (releasePayment sends to relayer since relayer claimed).
-    // Only a confirmed forward is reported as success.
-    return await forwardPayout(onChainId, recipient, wallet, pub);
+    // Save the release identity before broadcasting. A receipt can still be
+    // booked if the process stops after the transaction confirms.
+    if (!await redis.set(attemptKey, JSON.stringify(release), { nx: true })) return null;
+    return await finishLegacyRelease(onChainId, recipient, release, wallet, pub, redis, attemptKey, true);
   } catch (err) {
     console.error(`[Escrow] Failed to release task ${onChainId}:`, err);
     return null;
   } finally {
-    if (redis) await redis.del(lockKey).catch(() => {});
+    await redis.del(lockKey).catch(() => {});
   }
 }
 

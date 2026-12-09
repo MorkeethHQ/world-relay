@@ -85,7 +85,7 @@ function matchesRefundDeposit(task: Task, record: NonNullable<Awaited<ReturnType
 }
 
 /** Books a verified payout exactly once (same side effects as the V2_1 release). */
-async function bookRelease(task: Task, txHash: string, id: `0x${string}`, gross: bigint, feeBps: number) {
+async function bookRelease(task: Task, txHash: string, id: `0x${string}`, gross: bigint, feeBps: number, withdrawFees: boolean) {
   const payout = await readFavourPayout(txHash, id, addressFor(task));
   const expected = splitFee(gross, feeBps);
   if (!payout) return null;
@@ -114,11 +114,8 @@ async function bookRelease(task: Task, txHash: string, id: `0x${string}`, gross:
       taskId: task.id,
     }).catch(console.error);
   }
-  // Fees reach Oscar's fee address only when withdrawn; do it right after each payout.
-  if (updated) {
-    withdrawFeesBestEffort(addressFor(task)).catch(() => {});
-    trackEvent("favour_pots_released", { taskId: task.id, bounty: paidUsdc }).catch(() => {});
-  }
+  if (withdrawFees) withdrawFeesBestEffort(addressFor(task)).catch(() => {});
+  trackEvent("favour_pots_released", { taskId: task.id, bounty: paidUsdc }).catch(() => {});
   return updated;
 }
 
@@ -303,12 +300,12 @@ export async function handleV4(
       const locked = await lockPaymentClaim(task.id, decidedFrom(task), task);
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       const hash = await serverReleaseFavour(id, locked.claimant, address);
-      const updated = await bookRelease(locked, hash, id, rec.amount, rec.feeBps);
+      const updated = await bookRelease(locked, hash, id, rec.amount, rec.feeBps, true);
       return NextResponse.json({ released: !!updated, txHash: hash }, { status: updated ? 200 : 409 });
     }
 
     case "verify-released": {
-      return reconcileV4Release(task, txHash);
+      return reconcileV4Release(task, txHash, true);
     }
 
     case "prepare-refund": {
@@ -364,13 +361,14 @@ export async function handleV4(
   }
 }
 
-export async function reconcileV4Release(task: Task, txHash?: string) {
+export async function reconcileV4Release(task: Task, txHash?: string, withdrawFees = false) {
   const id = idFor(task);
   const address = addressFor(task);
   if (!task.escrowV2Address || !id) return NextResponse.json({ error: "Not a funded favour" }, { status: 400 });
   if (task.settlementTx) return NextResponse.json({ released: true, already: true });
   const rec = await getFavourRecord(id, address);
-  if (!rec || rec.status !== FavourStatus.Released) {
+  if (!rec || rec.status !== FavourStatus.Released ||
+      rec.funder.toLowerCase() !== task.poster.toLowerCase() || rec.token.toLowerCase() !== USDC_ADDRESS.toLowerCase()) {
     return NextResponse.json({ released: false, error: "Chain does not show Released" }, { status: 409 });
   }
   let confirmed = await findPotsEventTx(EVENT_FAVOUR_RELEASED, id, address);
@@ -378,7 +376,7 @@ export async function reconcileV4Release(task: Task, txHash?: string) {
   if (!confirmed) {
     return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet, try again shortly" }, { status: 409 });
   }
-  const updated = await bookRelease(task, confirmed, id, rec.amount, rec.feeBps);
+  const updated = await bookRelease(task, confirmed, id, rec.amount, rec.feeBps, withdrawFees);
   return NextResponse.json(updated ? { released: true } : { released: false, error: "The chain shows payment. The app could not match it to an accepted proof and needs to reconcile it." }, { status: updated ? 200 : 409 });
 }
 

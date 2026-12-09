@@ -21,7 +21,8 @@ vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/escrow-v2")>();
   return {
     ...actual,
-    getEscrowV2Record: vi.fn(async (id: string) => chain.records.get(id) ?? { status: 0 }),
+    getEscrowV2Record: vi.fn(async (id: string, address?: string) =>
+      address?.toLowerCase() === actual.ORIGINAL_ESCROW_V2_ADDRESS.toLowerCase() ? { status: 0 } : chain.records.get(id) ?? { status: 0 }),
     verifyEscrowV2Funded: vi.fn(async (id: string, e: { recipient?: string; amount: bigint; funder: string }) => {
       const rec = chain.records.get(id);
       if (!rec) return null;
@@ -66,13 +67,10 @@ vi.mock("@/lib/store", () => ({
     t.claimant = claimant; t.status = "claimed"; t.claimantVerification = "wallet";
     return t;
   },
-  markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string; boundRecipient?: string }) => {
+  markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string }) => {
     const t = tasks.get(id);
     if (!t || t.rewardType !== "usdc-v2") return null;
     if (t.escrowTxHash && t.escrowV2Address) return t;
-    if (t.claimant && info.boundRecipient && String(t.claimant).toLowerCase() !== info.boundRecipient.toLowerCase()) {
-      Object.assign(t, { claimant: null, status: "open" });
-    }
     t.escrowTxHash = info.fundTxHash; t.escrowV2Address = info.contractAddress; t.escrowV2Version = info.version;
     return t;
   },
@@ -310,7 +308,7 @@ describe("the money path on the existing escrow-v2 route", () => {
     await twoSlots();
     const id = "t1";
     expect((await fundOnChain(id, R2, 2)).body.funded).toBe(true);
-    expect(tasks.get(id)).toMatchObject({ claimant: null, escrowTxHash: TX });
+    expect(tasks.get(id)).toMatchObject({ claimant: R1, status: "claimed", escrowTxHash: TX });
     expect((await escrow({ action: "prepare-release", taskId: id, poster: BUILDER.toLowerCase() })).status).toBe(409);
   });
 

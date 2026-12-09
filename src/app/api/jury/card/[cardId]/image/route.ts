@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCardAnswer } from "@/lib/jury";
 import { getCompanyAppeal } from "@/lib/company-appeal";
 import { getAuthedAddress } from "@/lib/session";
+import { hasPrivateProof } from "@/lib/task-visibility";
 import { getTask } from "@/lib/store";
 
 // Serves a jury card's proof image WITHOUT revealing the underlying task id —
@@ -17,6 +18,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ car
   if (answer.decoy || answer.proofTaskId.startsWith("decoy:")) return new NextResponse("No proof image", { status: 404 });
   if (answer.companyAppealId && (!answer.judge || getAuthedAddress(_req, Date.now()) !== answer.judge.toLowerCase())) return new NextResponse("Not your review", { status: 403 });
   const task = answer.companyAppealId ? null : await getTask(answer.proofTaskId);
+  if (!answer.companyAppealId && (!task || hasPrivateProof(task))) return new NextResponse("Not found", { status: 404 });
   const review = answer.companyAppealId ? await getCompanyAppeal(answer.companyAppealId) : null;
   const src = review?.images[0] ?? task?.proofImages?.[0] ?? task?.proofImageUrl ?? null;
   if (!src) return new NextResponse("No proof image", { status: 404 });

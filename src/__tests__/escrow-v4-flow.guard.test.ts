@@ -49,7 +49,8 @@ vi.mock("@/lib/escrow-funding-intent", () => ({
 
 vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/escrow-v2")>();
-  return { ...actual, getEscrowV2Record: vi.fn(async () => chain.v2Record ?? { status: 0 }), findEscrowV2EventTx: vi.fn(async () => null) };
+  return { ...actual, getEscrowV2Record: vi.fn(async (_id: string, address?: string) =>
+      address?.toLowerCase() === actual.ORIGINAL_ESCROW_V2_ADDRESS.toLowerCase() ? { status: 0 } : chain.v2Record ?? { status: 0 }), findEscrowV2EventTx: vi.fn(async () => null) };
 });
 
 vi.mock("@/lib/escrow-refund-attempt", () => ({

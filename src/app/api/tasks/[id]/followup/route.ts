@@ -14,6 +14,7 @@ import { releaseEscrow } from "@/lib/escrow";
 import { broadcastEvent } from "@/lib/sse";
 import { recordLatePassHistory } from "@/lib/completions";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
+import { hasPrivateProof } from "@/lib/task-visibility";
 import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
 
 export async function POST(
@@ -106,7 +107,7 @@ export async function POST(
     // still holds their proof; the store may have reopened and wiped the favour.
     if (updated) await recordLatePassHistory(task).catch(console.error);
 
-    const txHash = isHiddenTask(task) || isHiddenTask(updated) ? null : await postAttestation(
+    const txHash = hasPrivateProof(task) || hasPrivateProof(updated) ? null : await postAttestation(
       id, task.description, proofBase64Array[0].slice(0, 100), "pass", result.confidence
     ).catch(() => null);
     if (txHash) await setAttestationHash(id, txHash);

@@ -49,7 +49,8 @@ vi.mock("@/lib/messages", () => ({
 vi.mock("@/lib/xmtp", () => ({ postReEvaluationResult: async () => {}, postVerificationResult: async () => {}, postDisputeVerdict: async () => {} }));
 vi.mock("@/lib/notifications", () => ({ notifyVerified: async () => {}, notifyFlagged: async () => {} }));
 vi.mock("@/lib/notifications-store", () => ({ addNotification: async () => {} }));
-vi.mock("@/lib/attestation", () => ({ postAttestation: async () => null }));
+const attestation = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("@/lib/attestation", () => ({ postAttestation: attestation }));
 vi.mock("@/lib/webhooks", () => ({ fireWebhook: async () => {} }));
 vi.mock("@/lib/escrow", () => ({ releaseEscrow: async () => null }));
 vi.mock("@/lib/sse", () => ({ broadcastEvent: () => {} }));
@@ -238,4 +239,26 @@ it("refuses a poster decision after the helper submits a different proof", async
   const result = await call(confirm, id, { approved: true, proofSubmissionId: original.proofSubmissionId });
   expect(result.status).toBe(409);
   expect(rep.recordCompletion).not.toHaveBeenCalled();
+});
+
+it("publishes mediation attestations only for public proofs", async () => {
+  attestation.mockClear();
+  const privateReview = await flagged({ rewardType: "usdc-v2", companyCampaignId: "test-company" });
+  expect((await call(dispute, privateReview)).status).toBe(200);
+  expect(attestation).not.toHaveBeenCalled();
+  const publicFavour = await flagged();
+  expect((await call(dispute, publicFavour)).status).toBe(200);
+  expect(attestation).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a paid follow-up private after re-evaluation", async () => {
+  attestation.mockClear();
+  const review = await flagged({ rewardType: "usdc-v2", companyCampaignId: "test-company" });
+  await setFollowUp(review, "Which city are you in?", 0.7, await decisionFor(review));
+  expect((await call(followup, review)).status).toBe(200);
+  expect(attestation).not.toHaveBeenCalled();
+  const publicFavour = await flagged();
+  await setFollowUp(publicFavour, "Which city are you in?", 0.7, await decisionFor(publicFavour));
+  expect((await call(followup, publicFavour)).status).toBe(200);
+  expect(attestation).toHaveBeenCalledTimes(1);
 });

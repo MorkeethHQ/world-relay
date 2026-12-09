@@ -142,7 +142,11 @@ describe("FAVOUR14 round 1: the direct proof path", () => {
     expect((await submit()).status).toBe(409);
     h.boundTo = HELPER;
     await submit();
-    expect(h.proofOpts.at(-1)).toEqual({ boundPayee: HELPER, claimId: null, status: "open" });
+    expect(h.proofOpts.at(-1)).toMatchObject({
+      boundPayee: HELPER, claimId: null, status: "open",
+      previousProof: { claimant: null, proofSubmissionId: null },
+      funding: { escrowV2Version: 3, escrowTxHash: storedTask.escrowTxHash },
+    });
   });
 });
 

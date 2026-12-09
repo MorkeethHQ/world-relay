@@ -463,8 +463,7 @@ export function buildRefundTransaction(
  * arrival and verification would have leaned forever on a client hash the
  * client doesn't have (MiniKit returns a userOpHash, not a tx hash). Probe:
  * a full-range request returns `-32600 "up to a 100 block range"`. The walk
- * below scans backwards in RPC-sized chunks; verify actions run within the
- * signing session, so the event is always near the head.
+ * starts near the head and covers older blocks across retries.
  */
 export async function findEscrowV2EventTx(
   appTaskId: string,
@@ -474,7 +473,7 @@ export async function findEscrowV2EventTx(
   if (!contractAddress && !escrowV2Enabled()) return null;
   try {
     return await scanEscrowEvent(publicClient(), contractAddress ?? escrowV2Address(),
-      eventTopic0, escrowV2TaskId(appTaskId), eventTopic0 !== ESCROW_V2_EVENT_FUNDED);
+      eventTopic0, escrowV2TaskId(appTaskId), true);
   } catch {
     return null;
   }

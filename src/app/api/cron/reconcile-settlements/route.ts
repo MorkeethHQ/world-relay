@@ -7,7 +7,8 @@ import { addNotification } from "@/lib/notifications-store";
 import { postSettlementConfirmation } from "@/lib/xmtp";
 import { reconcileBoundRelease } from "@/app/api/escrow-v2/reconcile-release";
 import { isV4Task, reconcileV4Release } from "@/app/api/escrow-v2/v4";
-import { claimTag, hasEscrowBinding } from "@/lib/claim-epoch";
+import { claimTag, hasEscrowBinding, hasPaymentApproval } from "@/lib/claim-epoch";
+import { recoverReleasedFunding, resolveFundingTarget } from "@/lib/escrow-funding-target";
 import { retryPendingUnlocks } from "@/lib/campaign-unlock";
 
 // Reconciles funded "pass" tasks whose payout never confirmed on-chain.
@@ -54,7 +55,7 @@ export async function GET(req: NextRequest) {
     // write fails, leave the task pending so a later run retries (releaseEscrow
     // returns the same confirmed tx, no re-pay) and the user is notified once —
     // not every hour.
-    const persisted = await markSettled(task.id, forwardTx).then(() => true).catch((e) => {
+    const persisted = await markSettled(task.id, forwardTx).then(Boolean).catch((e) => {
       console.error(`[Reconcile] markSettled failed for ${task.id}:`, e);
       return false;
     });
@@ -84,20 +85,32 @@ export async function GET(req: NextRequest) {
   }
 
   // These rails reconcile already-confirmed chain state. This never initiates a payout.
-  const newer = tasks.filter((task) => task.rewardType === "usdc-v2" && !!task.escrowTxHash &&
-    hasEscrowBinding(task) && !task.settlementTx && !task.escrowV2RefundTx && !!task.paymentClaim);
+  const newer = tasks.filter((task) => task.rewardType === "usdc-v2" &&
+    !task.settlementTx && !task.escrowV2RefundTx);
   if (newer.length) {
     // Rotate the scan so older escrows are not starved by newer pending rows.
     const count = Math.min(newer.length, 6);
     const start = (Math.floor(Date.now() / 3_600_000) * count) % newer.length;
     for (let i = 0; i < count; i++) {
-      const task = newer[(start + i) % newer.length];
+      const row = newer[(start + i) % newer.length];
       try {
-        const response = await (isV4Task(task) ? reconcileV4Release(task) : reconcileBoundRelease(task));
+        const task = hasEscrowBinding(row) ? row : await resolveFundingTarget(row, "verify-funded");
+        if (!hasEscrowBinding(task)) {
+          if (row.escrowTxHash) stillPending.push(row.id);
+          continue;
+        }
+        const approved = hasPaymentApproval(row);
+        const bindingMissing = !hasEscrowBinding(row) || !row.escrowTxHash;
+        const funded = approved && bindingMissing ? await recoverReleasedFunding(row, task) : task;
+        if (!funded) {
+          stillPending.push(row.id);
+          continue;
+        }
+        const response = await (isV4Task(funded) ? reconcileV4Release(funded) : reconcileBoundRelease(funded));
         (response.ok ? settled : stillPending).push(task.id);
       } catch (error) {
-        console.error("[Reconcile] escrow receipt check failed:", task.id, error);
-        stillPending.push(task.id);
+        console.error("[Reconcile] escrow receipt check failed:", row.id, error);
+        stillPending.push(row.id);
       }
     }
   }

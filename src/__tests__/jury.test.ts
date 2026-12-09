@@ -158,3 +158,13 @@ describe("verdicts (opaque cards)", () => {
     expect(stats.get("judged")).toBe(JURY_DAILY_POINTS_CAP + 5);
   });
 });
+
+it("keeps paid review notes and descriptions out of the guest deck", async () => {
+  const privateReview = doneTask({
+    rewardType: "usdc-v2", companyCampaignId: "test-review", proofNote: "private reviewer note",
+  });
+  const publicReviews = [doneTask(), doneTask()];
+  const deck = await issueJuryDeck([privateReview, ...publicReviews], null, nextId);
+  expect(deck.some((card) => card.description === publicReviews[0].description)).toBe(true);
+  expect(deck.some((card) => card.description === privateReview.description || card.proofNote === privateReview.proofNote)).toBe(false);
+});

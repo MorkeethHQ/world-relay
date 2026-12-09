@@ -5,7 +5,7 @@ import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
 import { NextRequest, NextResponse } from "next/server";
 import { claimTask, getTask } from "@/lib/store";
 import { boundEscrowOpen } from "@/lib/claim-epoch";
-import { getEscrowV2Record } from "@/lib/escrow-v2";
+import { EscrowV2Status, getEscrowV2Record, usdToUnits } from "@/lib/escrow-v2";
 import { postClaimNotification, postClaimBriefing, syncAndProcessMessages } from "@/lib/xmtp";
 import { generateClaimBriefing } from "@/lib/ai-chat";
 import { notifyTaskClaimed } from "@/lib/notifications";
@@ -156,6 +156,10 @@ export async function POST(
     if (!record) {
       return NextResponse.json({ error: "Could not check this favour's payment. Try again shortly." }, { status: 503 });
     }
+    if (record.status !== EscrowV2Status.Funded || record.funder.toLowerCase() !== task.poster.toLowerCase() ||
+        record.amount !== usdToUnits(task.bountyUsdc)) {
+      return NextResponse.json({ error: "This escrow is no longer funded." }, { status: 409 });
+    }
     if (record.recipient.toLowerCase() !== claimant.toLowerCase()) {
       return NextResponse.json({
         error: "Payment locked to another helper",
@@ -169,7 +173,7 @@ export async function POST(
     id,
     claimant,
     userLevel as "orb" | "device" | "wallet",
-    { boundPayee },
+    { boundPayee, funding: task },
   );
   if (!updated) {
     return NextResponse.json({ error: "Cannot claim task" }, { status: 400 });

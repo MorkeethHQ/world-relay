@@ -6,7 +6,7 @@ import { ensureCompanyAppeal } from "@/lib/company-appeal";
 import { recordCompanyEvidence, getCompanyCompletion } from "@/lib/company-review";
 import { NextRequest, NextResponse } from "next/server";
 import { getTask, submitProof, completeTask, setAttestationHash, setFollowUp, spawnRecurringTask, markSettled, markSettlementPending } from "@/lib/store";
-import { boundEscrowOpen, decidedFrom } from "@/lib/claim-epoch";
+import { boundEscrowOpen, claimTag, decidedFrom, proofWriteExpectation } from "@/lib/claim-epoch";
 import { EscrowV2Status, getEscrowV2Record } from "@/lib/escrow-v2";
 import { verifyProof, verifyProofConsensus, verifyProofStub } from "@/lib/verify-proof";
 import { personTip } from "@/lib/proof-tip";
@@ -15,7 +15,6 @@ import { postProofSubmitted, postVerificationResult, postFollowUpQuestion, postS
 import { generateFollowUpQuestion } from "@/lib/ai-chat";
 import { notifyProofSubmitted, notifyVerified, notifyFlagged, notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
-import { claimTag } from "@/lib/claim-epoch";
 import { postAttestation } from "@/lib/attestation";
 import { recordCompletion, recordFailure, getReputation, getTrustScore, getVerificationMultiplier } from "@/lib/reputation";
 import { recordFavourAttempted, recordFavourCompleted, recordFavourFailed, completionPointsFor, streakBonusFor } from "@/lib/proof-of-favour";
@@ -328,6 +327,7 @@ export async function POST(req: NextRequest) {
     task.rewardType === "points" && !taskIsFunded && task.donOnChainId == null &&
     task.taskType !== "double-or-nothing" && !task.escrowV2Address;
   const wasOpenAtLoad = task.status === "open";
+  const expectedProof = proofWriteExpectation(task);
   if (pointsOnly && !process.env.ANTHROPIC_API_KEY && process.env.NODE_ENV === "production") {
     // Nothing new has been written. An already-held favour may still carry an
     // earlier proof, so do not claim the current response is absent from it.
@@ -413,7 +413,7 @@ export async function POST(req: NextRequest) {
     proofImageUrls.length > 0 ? proofImageUrls : null,
     submitter,
     claimantLevel === "orb" || claimantLevel === "device" || claimantLevel === "wallet" ? claimantLevel : null,
-    { boundPayee, claimId: task.claimId ?? null, status: task.status },
+    { ...expectedProof, boundPayee, funding: task },
   );
   // The store refused the proof: someone else holds the favour now, or another
   // write held it. Nothing was saved, so nothing is checked, credited or paid

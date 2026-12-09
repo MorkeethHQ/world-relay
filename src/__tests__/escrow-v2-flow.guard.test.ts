@@ -58,7 +58,8 @@ vi.mock("@/lib/escrow-v2", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/escrow-v2")>();
   return {
     ...actual,
-    getEscrowV2Record: vi.fn(async () => chain.record ?? { status: 0 }),
+    getEscrowV2Record: vi.fn(async (_id: string, address?: string) =>
+      address?.toLowerCase() === actual.ORIGINAL_ESCROW_V2_ADDRESS.toLowerCase() ? { status: 0 } : chain.record ?? { status: 0 }),
     verifyEscrowV2Funded: vi.fn(
       async (_taskId: string, expected: { recipient?: string; amount: bigint; funder: string }) => {
         const rec = chain.record;
@@ -107,11 +108,10 @@ vi.mock("@/lib/store", () => ({
     tasks.set(task.id, task);
     return task;
   },
-  markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string; boundRecipient?: string }) => {
+  markEscrowV2Funded: async (id: string, info: { contractAddress: string; version: number; fundTxHash: string }) => {
     const t = tasks.get(id);
     if (!t || t.rewardType !== "usdc-v2") return null;
     if (t.escrowTxHash && t.escrowV2Address) return t;
-    if (t.claimant && info.boundRecipient && t.claimant !== info.boundRecipient) Object.assign(t, { claimant: null, status: "open" });
     t.escrowTxHash = info.fundTxHash;
     t.escrowV2Address = info.contractAddress;
     t.escrowV2Version = info.version;
@@ -381,14 +381,14 @@ describe("class 6/7 — app state only ever follows verified chain state", () =>
     expect(tasks.get("task-1")!.escrowTxHash).toBeNull();
   });
 
-  it("ACCEPT-SWAP: books the old recipient’s deposit and ends the replacement claim", async () => {
+  it("ACCEPT-SWAP: books the old recipient’s deposit and preserves the current claim for refund", async () => {
     // Chain holds an escrow for CLAIMANT, but the task's claimant has changed.
     seedV2Task({ claimant: ATTACKER });
     chain.record = { funder: POSTER, recipient: CLAIMANT, amount: BigInt(5_000_000), deadline: BigInt(9999999999), status: 1 };
     chain.eventTx = TX;
     const res = await escrowPOST(escrowReq({ action: "verify-funded", taskId: "task-1", txHash: TX }));
     expect(res.status).toBe(200);
-    expect(tasks.get("task-1")).toMatchObject({ escrowTxHash: TX, claimant: null, status: "open" });
+    expect(tasks.get("task-1")).toMatchObject({ escrowTxHash: TX, claimant: ATTACKER, status: "claimed" });
   });
 
   it("recovers a verified deposit when there is no claimant and exposes the refund", async () => {

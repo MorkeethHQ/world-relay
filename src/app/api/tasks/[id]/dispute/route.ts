@@ -13,7 +13,8 @@ import { recordCompletion, recordFailure } from "@/lib/reputation";
 import { fireWebhook } from "@/lib/webhooks";
 import { releaseEscrow } from "@/lib/escrow";
 import { broadcastEvent } from "@/lib/sse";
-import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
+import { hasPrivateProof, isHiddenTask } from "@/lib/task-visibility";
+import { toApiTask } from "@/lib/task-serializer";
 import { recordLatePassHistory } from "@/lib/completions";
 
 export async function POST(
@@ -95,7 +96,7 @@ export async function POST(
     // The person's History row, from the snapshot taken before the verdict was applied.
     if (updated) await recordLatePassHistory(task).catch(console.error);
 
-    if (proofBase64Array && !isHiddenTask(task) && !isHiddenTask(updated)) {
+    if (proofBase64Array && !hasPrivateProof(task) && !hasPrivateProof(updated)) {
       const txHash = await postAttestation(
         id, task.description, proofBase64Array[0].slice(0, 100), "pass", verdict.confidence
       ).catch(() => null);

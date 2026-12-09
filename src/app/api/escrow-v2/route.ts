@@ -320,13 +320,12 @@ export async function POST(req: NextRequest) {
       if (!confirmedTx) {
         return NextResponse.json({ funded: false, error: "Could not corroborate the funding transaction yet — try again shortly" }, { status: 409 });
       }
-      // If the wallet the escrow pays no longer holds the favour, the store
-      // ends that claim as it books the escrow.
+      // Store the verified deposit even if an old claim no longer matches.
+      // Payment is still locked until the claim and contract agree.
       const updated = await markEscrowV2Funded(taskId, {
         contractAddress: address,
         version: task.escrowV2Version ?? ESCROW_V2_VERSION,
         fundTxHash: confirmedTx,
-        boundRecipient: record.recipient,
       });
       trackEvent("escrow_v2_funded", { taskId, bounty: task.bountyUsdc }).catch(() => {});
       if (updated?.claimant?.toLowerCase() === record.recipient.toLowerCase() && task.claimant?.toLowerCase() === record.recipient.toLowerCase()) addNotification({

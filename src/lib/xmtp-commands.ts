@@ -4,9 +4,10 @@ import { postClaimNotification, postClaimBriefing } from "./xmtp";
 import { generateClaimBriefing } from "./ai-chat";
 import { notifyTaskClaimed } from "./notifications";
 import { processAgentQuery } from "./xmtp-agent";
-import { boundEscrowOpen, claimTag, type ClaimTag } from "./claim-epoch";
-import { EscrowV2Status, getEscrowV2Record } from "./escrow-v2";
-import { rewardAmountLabel } from "./reward";
+import { boundEscrowOpen, claimTag, proofWriteExpectation, type ClaimTag } from "./claim-epoch";
+import { EscrowV2Status, getEscrowV2Record, usdToUnits } from "./escrow-v2";
+import { rewardAmountLabel, isFunded } from "./reward";
+import { getUserVerificationLevel, tierGateError } from "./verification-tier";
 import type { Task } from "./types";
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -208,8 +209,28 @@ async function handleClaim(task: Task, sender: string): Promise<string> {
     ].join("\n");
   }
 
-  // Attempt claim
-  const updated = await claimTask(task.id, sender);
+  if (await bookedPotsDepositStatus(task) !== "funded") {
+    return "Payment could not be verified. Check the favour in the app before claiming.";
+  }
+  let boundPayee: string | null = null;
+  if (boundEscrowOpen(task)) {
+    const record = await getEscrowV2Record(task.id, task.escrowV2Address as `0x${string}`).catch(() => null);
+    if (!record || record.status !== EscrowV2Status.Funded || record.funder.toLowerCase() !== task.poster.toLowerCase() ||
+        record.amount !== usdToUnits(task.bountyUsdc) || record.recipient.toLowerCase() !== sender.toLowerCase()) {
+      return "Payment could not be verified for you. Check the favour in the app before claiming.";
+    }
+    boundPayee = record.recipient;
+  }
+
+  let level: "orb" | "device" | "wallet" | undefined;
+  if (isFunded(task)) {
+    if (!/^0x[0-9a-f]{40}$/i.test(sender) || await tierGateError(sender, task.bountyUsdc)) {
+      return "This favour requires a higher verification level. Check the favour in the app before claiming.";
+    }
+    const recorded = await getUserVerificationLevel(sender);
+    level = recorded === "orb" || recorded === "device" ? recorded : "wallet";
+  }
+  const updated = await claimTask(task.id, sender, level, { boundPayee, funding: task });
   if (!updated) {
     return [
       `❌ CLAIM FAILED`,
@@ -308,7 +329,7 @@ async function handleProof(
 
   // Saved only into the claim this command was checked against: the same
   // holder and the same claim id (FAVOUR14 round 1, finding 8).
-  const updated = await submitProof(task.id, proofImageUrl, proofNote, null, task.claimant, undefined, { claimId: task.claimId ?? null, status: task.status, boundPayee });
+  const updated = await submitProof(task.id, proofImageUrl, proofNote, null, task.claimant, undefined, { ...proofWriteExpectation(task), boundPayee, funding: task });
   if (!updated) {
     return [
       `❌ PROOF SUBMISSION FAILED`,

@@ -19,7 +19,8 @@ export async function reconcileBoundRelease(task: Task, txHash?: string) {
   }
   const address = task.escrowV2Address as `0x${string}`;
   const record = await getEscrowV2Record(taskId, address);
-  if (!record || record.status !== EscrowV2Status.Released) {
+  if (!record || record.status !== EscrowV2Status.Released ||
+      record.funder.toLowerCase() !== task.poster.toLowerCase()) {
     return NextResponse.json({ released: false, error: "Chain does not show Released" }, { status: 409 });
   }
   let confirmedTx = await findEscrowV2EventTx(taskId, ESCROW_V2_EVENT_RELEASED, address);

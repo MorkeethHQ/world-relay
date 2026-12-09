@@ -93,6 +93,10 @@ export type Task = {
   // claim is refused. Null when nobody holds the favour, or on a claim made
   // before this field existed (a legacy claim).
   claimId?: string | null;
+  /** Set only on newly created USDC favours. The first claim consumes it. */
+  firstClaimAvailable?: boolean;
+  /** Changes when the current proof is cleared while its helper stays. */
+  proofResetId?: string;
   // A FavourPots payment the poster started for this claim. While it is set
   // for the current claim, no decline moves the favour to another helper.
   paymentClaim?: { claimId: string | null; recipient: string; proofSubmissionId?: string; at: number } | null;

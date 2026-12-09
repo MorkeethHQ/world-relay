@@ -11,6 +11,14 @@ export function decidedFrom(task: Pick<Task, "claimant" | "claimId" | "proofSubm
   return { claimant: task.claimant, claimId: task.claimId ?? null, proofSubmissionId: task.proofSubmissionId ?? null };
 }
 
+export function proofWriteExpectation(task: Task) {
+  return {
+    status: task.status,
+    claimId: task.claimId ?? null,
+    previousProof: { ...decidedFrom(task), resetId: task.proofResetId },
+  };
+}
+
 export function hasAcceptedProof(task: Pick<Task, "status" | "claimant" | "verificationResult">): boolean {
   return !!task.claimant && task.status === "completed" && task.verificationResult?.verdict === "pass";
 }

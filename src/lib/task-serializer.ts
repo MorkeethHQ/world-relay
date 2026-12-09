@@ -86,6 +86,8 @@ export const PRIVATE_TASK_KEYS = [
   "escrowV2PaidUsdc",
   "claimedAt",
   "claimId",
+  "firstClaimAvailable",
+  "proofResetId",
   "paymentClaim",
 ] as const satisfies readonly (keyof Task)[];
 
