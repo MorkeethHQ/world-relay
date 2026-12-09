@@ -377,6 +377,7 @@ export function Onboarding({
                 onOpenCompany={(id) => startPiece(id)}
                 onForCompanies={() => { if (!forCompanies) trackFunnelEvent("for_companies_tapped"); setForCompanies((v) => !v); }}
                 onOpenDemo={() => setDemoOpen(true)}
+                onPostPaid={onVerify}
               />
               {forCompanies && <CompanyVisionCard onLaunch={startLaunch} launchLabel="Plan a campaign" />}
             </div>

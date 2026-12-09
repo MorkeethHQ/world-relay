@@ -1,6 +1,8 @@
 import type { Task } from "@/lib/types";
 
-export type SimplePaymentStep = "accept" | "fund" | "prove" | "pay" | "done" | "wait";
+// done: a payout is recorded. held: funded, closed, nothing paid or refunded yet.
+// refunded: the USDC went back to the funder. closed: it closed before any funding.
+export type SimplePaymentStep = "accept" | "fund" | "prove" | "pay" | "done" | "held" | "refunded" | "closed" | "wait";
 
 /**
  * One visible next step for a paid favour. The escrow contract still provides
@@ -12,13 +14,18 @@ export function simplePaymentStep(
   viewer: string | null,
 ): SimplePaymentStep | null {
   if (task.rewardType !== "usdc-v2") return null;
-  if (task.settlementTx || task.escrowV2RefundTx) return "done";
+  if (task.settlementTx) return "done";
+  if (task.escrowV2RefundTx) return "refunded";
   // A pass marks a paid favour completed while the USDC is still in escrow: the
   // poster's release moves it. That is not "done" until a payout is recorded
   // (FAVOUR13 cold review round 1, finding 1). Funded and no payout or refund
   // means the money is still held, whatever pendingRelease says.
   const passedAndHeld = task.status === "completed" && !!task.escrowTxHash;
-  if (!passedAndHeld && (task.status === "completed" || task.status === "expired" || task.status === "cancelled" || task.status === "failed")) return "done";
+  const closed = task.status === "expired" || task.status === "cancelled" || task.status === "failed";
+  // FAVOUR18: a closed favour that still holds USDC is not settled. The funder
+  // reclaims it after the escrow deadline; until then the money is held.
+  if (closed) return task.escrowTxHash ? "held" : "closed";
+  if (task.status === "completed" && !passedAndHeld) return "done";
 
   const me = viewer?.toLowerCase() ?? null;
   const poster = task.poster.toLowerCase();
@@ -36,6 +43,8 @@ export function simplePaymentStep(
     return task.status === "claimed" ? "prove" : "wait";
   }
 
-  if (me && task.status === "open") return "accept";
+  // A signed-out visitor who opened a shared link is offered accept; the button
+  // signs them in first (FAVOUR18).
+  if (task.status === "open") return "accept";
   return "wait";
 }

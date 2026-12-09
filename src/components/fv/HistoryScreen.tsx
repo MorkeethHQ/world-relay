@@ -63,7 +63,7 @@ export function HistoryView({ mine, stats, signedIn, error, latest, payouts = []
             <div className="p-4 flex flex-col gap-2">
               <div className="flex items-start justify-between gap-3">
                 <p className="fv-h break-words line-clamp-2 flex-1 min-w-0">{c.campaignLabel || c.description}</p>
-                <p className="fv-h fv-num shrink-0">+{(c.points || 0)}</p>
+                <p className="fv-h fv-num shrink-0">{c.paidFavour ? (c.paidUsdc != null ? `$${c.paidUsdc} USDC paid` : "Payment pending") : `+${c.points || 0}`}</p>
               </div>
               {c.proofNote && <p className="fv-body break-words line-clamp-3">{c.proofNote}</p>}
               <p className="fv-body text-[12px] fv-num">{new Date(c.at).toLocaleDateString()}{c.campaignId ? <> · <Link href={`/?campaign=${encodeURIComponent(c.campaignId === "first-favour" ? "welcome" : c.campaignId)}`} className="underline underline-offset-2">View campaign</Link></> : null}</p>

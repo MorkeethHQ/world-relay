@@ -18,7 +18,7 @@ import { CompanyTrust, ProductLine } from "@/components/CompanyCampaign";
 // Colour follows DESIGN-SYSTEM: ink for everything here. Nothing on this stage
 // is escrowed money, so nothing on it is green. Points are amber.
 
-export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, onOpenWelcome, onOpenCompany, onForCompanies, onOpenDemo, campaigns, onOpenCampaign, onOpenWelcomeStep, onOpenProjectReviews }: {
+export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, onOpenWelcome, onOpenCompany, onForCompanies, onOpenDemo, campaigns, onOpenCampaign, onOpenWelcomeStep, onOpenProjectReviews, onPostPaid }: {
   stage: CampaignStage;
   welcome: WelcomeView | null;
   welcomeLoading: boolean;
@@ -31,6 +31,7 @@ export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, o
   onOpenDemo: () => void;
   campaigns: Campaign[];
   onOpenCampaign: (campaign: Campaign) => void;
+  onPostPaid: () => void;
 }) {
   const originalWelcome = CAMPAIGNS.find((c) => c.id === "first-favour")!;
   const hero = welcome?.campaign ?? originalWelcome;
@@ -51,7 +52,7 @@ export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, o
           <button type="button" onClick={onOpenWelcome} disabled={!welcome} aria-disabled={!welcome}>{welcomeLoading ? "Loading campaign…" : !welcome ? "Campaign unavailable" : signedIn && done > 0 ? "Continue campaign" : "Explore campaign"} <span aria-hidden>↗</span></button>
         </div>
       </article>
-      <UsdcEntryCard />
+      <UsdcEntryCard onPost={onPostPaid} />
       <div className="story-home-intro"><h2>Get a favour done by a verified human.</h2><p>Each campaign joins useful steps to one purpose. See the work, the proof and the progress.</p></div>
       {steps.length > 0 && <div className="story-tiles story-home-tiles" aria-label="Explore campaign favours">{steps.map((step) => { const art = storyArt(step.description); return <button key={step.sourceTaskId} type="button" onClick={() => onOpenWelcomeStep ? onOpenWelcomeStep(step.sourceTaskId) : onOpenWelcome()}>
         {/* eslint-disable-next-line @next/next/no-img-element */}<img src={art.image} alt="" /><span><strong>{art.title}</strong><small>{step.points} points</small></span></button>; })}</div>}

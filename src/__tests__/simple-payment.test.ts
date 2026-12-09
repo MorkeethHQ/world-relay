@@ -62,8 +62,42 @@ describe("a passed paid favour is not settled until the payout is recorded", () 
       expect(simplePaymentStep(toApiTask(row, RUNNER) as unknown as Task, RUNNER)).toBe("wait");
     });
   }
-  it("done once the payout is recorded, or the escrow refunded", () => {
+  it("done once the payout is recorded; a refund is its own end state (FAVOUR18)", () => {
     expect(simplePaymentStep(passed({ settlementTx: "0xpay" }), POSTER)).toBe("done");
-    expect(simplePaymentStep(passed({ escrowV2RefundTx: "0xback" }), POSTER)).toBe("done");
+    expect(simplePaymentStep(passed({ escrowV2RefundTx: "0xback" }), POSTER)).toBe("refunded");
+  });
+});
+
+// FAVOUR18 journey walk (9 Dec 2026). An expired favour with $1 still in escrow
+// told the funder "Payment settled. This favour is done.", and a refunded one
+// said the same. Paid, held, refunded and never-funded are four different
+// outcomes for a person's money, so each gets its own step.
+describe("FAVOUR18: money that is held, refunded or never moved is not 'done'", () => {
+  const funded = (o: Partial<Task> = {}) => paid({ claimant: RUNNER, escrowTxHash: "0xfund", ...o });
+  for (const status of ["expired", "cancelled", "failed"] as const) {
+    it(`a funded ${status} favour with no payout or refund is held, for both sides`, () => {
+      expect(simplePaymentStep(funded({ status }), POSTER)).toBe("held");
+      expect(simplePaymentStep(funded({ status }), RUNNER)).toBe("held");
+      expect(simplePaymentStep(funded({ status }), null)).toBe("held");
+    });
+  }
+  it("a refunded favour says refunded, never done", () => {
+    for (const status of ["expired", "claimed", "cancelled"] as const) {
+      expect(simplePaymentStep(funded({ status, escrowV2RefundTx: "0xrefund" }), POSTER)).toBe("refunded");
+      expect(simplePaymentStep(funded({ status, escrowV2RefundTx: "0xrefund" }), RUNNER)).toBe("refunded");
+    }
+  });
+  it("only a recorded payout is done", () => {
+    expect(simplePaymentStep(funded({ status: "completed", settlementTx: "0xpay" }), POSTER)).toBe("done");
+    expect(simplePaymentStep(funded({ status: "completed", settlementTx: "0xpay" }), RUNNER)).toBe("done");
+  });
+  it("a favour that closed before funding says no money moved", () => {
+    for (const status of ["expired", "cancelled", "failed"] as const) {
+      expect(simplePaymentStep(paid({ status }), POSTER)).toBe("closed");
+      expect(simplePaymentStep(paid({ status, claimant: RUNNER }), RUNNER)).toBe("closed");
+    }
+  });
+  it("a signed-out visitor on an open paid favour is offered accept (sign in first), not a dead wait", () => {
+    expect(simplePaymentStep(paid(), null)).toBe("accept");
   });
 });

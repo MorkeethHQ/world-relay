@@ -46,6 +46,10 @@ export type Contribution = {
   // scripts/backfill-completions.mjs: the pass predates this record, so the proof
   // and any streak bonus were not kept. Points are the favour's own price.
   recovered?: boolean;
+  // FAVOUR18: set by GET /api/me/contributions for a USDC favour this person did.
+  // paidUsdc is the payout recorded on the task (after fee), or null while pending.
+  paidFavour?: boolean;
+  paidUsdc?: number | null;
 };
 
 export function completedClaimantsKey(taskId: string): string {

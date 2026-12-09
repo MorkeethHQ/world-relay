@@ -80,6 +80,7 @@ import { PROJECT_PROOF_ENTRY, isProjectProofEntry } from "@/lib/project-review-c
 import { PENDING_WELCOME_KEY } from "@/components/Onboarding";
 import { threadSpeaker } from "@/lib/thread";
 import { simplePaymentStep } from "@/lib/simple-payment";
+import { worldAppUrl } from "@/lib/world-app-link";
 
 // Fire-and-forget telemetry. The event name must be in CLIENT_EVENTS in
 // /api/track, which is an allowlist because that route is public.
@@ -1123,10 +1124,10 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
     prevCompletedCount.current = currentCount;
   }, [completedByClaiming.length, totalPosted]);
 
-  const executeClaimTask = useCallback(async (task: Task, claimCode?: string) => {
+  const executeClaimTask = useCallback(async (task: Task, claimCode?: string): Promise<string | null> => {
     if (task.taskType === "double-or-nothing" || task.donOnChainId != null) {
       setClaimTxError({ message: "New betting claims are closed. Existing participants can still finish their favour.", taskId: task.id, retry: () => {} });
-      return;
+      return "New betting claims are closed.";
     }
     try {
       hapticTap();
@@ -1141,7 +1142,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
             if (!txResult) {
               setClaimTxError({ message: "On-chain claim failed. Please try again.", taskId: task.id, retry: () => {} });
               hapticError();
-              return;
+              return "On-chain claim failed. Please try again.";
             }
           }
         }
@@ -1149,7 +1150,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
         if (isMiniKit()) {
           setClaimTxError({ message: err instanceof Error ? err.message : "Transaction failed. Please try again.", taskId: task.id, retry: () => {} });
           hapticError();
-          return;
+          return err instanceof Error ? err.message : "Transaction failed. Please try again.";
         }
       }
 
@@ -1169,16 +1170,16 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
           setClaimCodeTask(task);
           setClaimCodeInput("");
           setClaimCodeError(claimCode ? "That code did not match. Try again." : null);
-          return;
+          return "This favour needs a claim code. Open it from the board to enter the code.";
         }
         if (err.required) {
           setUpgradePrompt({ required: err.required, current: err.current });
-          return;
+          return `This favour needs ${err.required} verification.`;
         }
         setStatusToast({ message: err.error || "Claim failed. Try again.", color: "text-error-600", visible: true });
         if (statusToastTimer.current) clearTimeout(statusToastTimer.current);
         statusToastTimer.current = setTimeout(() => setStatusToast(prev => ({ ...prev, visible: false })), 4000);
-        return;
+        return err.error || "Claim failed. Try again.";
       }
       setClaimCodeTask(null);
       setClaimCodeInput("");
@@ -1187,8 +1188,10 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
       const claimed = await res.json();
       setClaimSuccessTask(claimed.task || task);
       fetchTasks();
+      return null;
     } catch (err) {
       setClaimTxError({ message: err instanceof Error ? err.message : "Claim failed. Try again.", taskId: task.id, retry: () => {} });
+      return err instanceof Error ? err.message : "Claim failed. Try again.";
     }
   }, [userId, fetchTasks, onReauth]);
 
@@ -1405,6 +1408,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
           onOpenWelcome={() => { if (!welcome) return; hapticTap(); window.history.replaceState(null, "", "/?campaign=welcome"); setWelcomeError(null); setView("welcome"); }}
           onOpenCompany={(id) => { hapticTap(); window.history.replaceState(null, "", `/?campaign=${encodeURIComponent(id)}`); setCompanyCampaignId(id); setView("company"); }}
           onForCompanies={() => { hapticTap(); openSetup("campaign"); }}
+          onPostPaid={() => { hapticTap(); if (!userId) { onReauth?.(); return; } setPostQuickTemplate(null); setPostCampaignId(null); setPostPaid(true); setView("post"); }}
           onOpenDemo={() => { hapticTap(); trackFunnelEvent("demo_brand_tapped"); window.history.replaceState(null, "", "/?campaign=token-plan"); setView("demo"); }}
         />
       )}
@@ -2527,6 +2531,9 @@ function PostTask({
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [escrowSuccess, setEscrowSuccess] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
+  // FAVOUR18: the posted favour's id, so the live screen can open and share it.
+  const [postedId, setPostedId] = useState<string | null>(null);
+  const [shareNote, setShareNote] = useState<string | null>(null);
   const [selectedTemplate, setSelectedTemplate] = useState<number | null>(null);
 
   // Step machine + transition direction (drives the left/right micro-animation).
@@ -2664,6 +2671,8 @@ function PostTask({
         setSubmitting(false);
         return;
       }
+      const saved = await res.json().catch(() => null);
+      setPostedId(typeof saved?.task?.id === "string" ? saved.task.id : null);
       hapticSuccess();
     } catch {
       hapticError();
@@ -2982,7 +2991,7 @@ function PostTask({
               <Typography variant="heading" level={3} className="text-gray-900">Your favour is live</Typography>
               <Typography variant="body" level={3} className="text-gray-400 max-w-[260px]">
                 {rewardType === "usdc-v2"
-                  ? "Runners can accept it now. You'll be asked to fund the escrow when someone does — nothing is charged until then."
+                  ? "Send it to someone who can help. When they accept, you fund it from your World wallet. Nothing is charged until then."
                   : rewardType !== "points" && !escrowSuccess
                   ? "Posted unfunded. Open it in World App to deposit USDC and activate it."
                   : "Runners can pick it up now. You'll be notified when someone completes it."}
@@ -3043,8 +3052,27 @@ function PostTask({
           </LiveFeedback>
         )}
 
+        {step === 3 && postedId && (() => {
+          const path = `/?task=${encodeURIComponent(postedId)}`;
+          const share = async () => {
+            // Inside World App the universal link opens this favour; elsewhere, this site.
+            const url = worldAppUrl(path) ?? `${window.location.origin}${path}`;
+            try {
+              if (navigator.share) { await navigator.share({ title: "FAVOUR", text: description, url }); setShareNote("Share sheet opened."); }
+              else if (navigator.clipboard) { await navigator.clipboard.writeText(url); setShareNote("Link copied."); }
+              else setShareNote("Open the favour and copy its link.");
+            } catch { setShareNote("Share cancelled. Your favour is still live."); }
+          };
+          return (
+            <div className="mb-3 flex flex-col gap-2">
+              {shareNote && <p role="status" className="text-[13px] text-gray-600 text-center">{shareNote}</p>}
+              <Button onClick={share} variant="primary" fullWidth size="lg">Share this favour</Button>
+              <a href={path} className="flex min-h-12 items-center justify-center rounded-full border border-gray-300 text-[14px] font-semibold text-gray-900">Open this favour</a>
+            </div>
+          );
+        })()}
         {step === 3 && (
-          <Button onClick={onDone} variant="primary" fullWidth size="lg">
+          <Button onClick={onDone} variant={postedId ? "secondary" : "primary"} fullWidth size="lg">
             Back to feed
           </Button>
         )}
@@ -3908,11 +3936,14 @@ function TaskDetail({
   task: Task;
   userId: string | null;
   onBack: () => void;
-  onClaim: () => void;
+  onClaim: () => Promise<string | null>;
   onSubmitProof: () => void;
   onReauth?: () => void | Promise<void>;
 }) {
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
+  const [claiming, setClaiming] = useState(false);
+  const [claimNote, setClaimNote] = useState<string | null>(null);
+  const [escrowRecord, setEscrowRecord] = useState<{ deadline: string; refundable: boolean } | null>(null);
   const [currentTask, setCurrentTask] = useState(task);
   const [chatInput, setChatInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -3974,6 +4005,30 @@ function TaskDetail({
     setSending(false);
     fetchMessages();
   };
+
+  // FAVOUR18: Accept answers on this screen. A signed-out visitor signs in first;
+  // a refusal is shown here instead of on the board this view replaces.
+  const acceptPaid = async () => {
+    if (claiming) return;
+    if (!userId) { await onReauth?.(); return; }
+    setClaiming(true);
+    setClaimNote(null);
+    const refused = await onClaim();
+    if (refused) setClaimNote(refused);
+    else await fetchTask();
+    setClaiming(false);
+  };
+
+  // Held money: the escrow's own deadline, read from the chain by the server.
+  useEffect(() => {
+    if (paymentStep !== "held" || !isPoster) return;
+    let live = true;
+    fetch(`/api/escrow-v2?taskId=${currentTask.id}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (live && d?.record?.deadline) setEscrowRecord({ deadline: d.record.deadline, refundable: !!d.record.refundable }); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [paymentStep, isPoster, currentTask.id]);
 
   const movePayment = async (kind: "fund" | "pay") => {
     if (!userId || paymentBusy) return;
@@ -4087,7 +4142,8 @@ function TaskDetail({
             {paymentStep === "accept" && (
               <>
                 <p className="text-xs text-gray-500">Accept first. The poster then secures the payment before you do the work.</p>
-                <button type="button" onClick={onClaim} className="w-full min-h-[48px] rounded-xl bg-gray-900 text-white text-sm font-semibold">Accept paid favour</button>
+                <button type="button" disabled={claiming} onClick={acceptPaid} className="w-full min-h-[48px] rounded-xl bg-gray-900 text-white text-sm font-semibold disabled:opacity-50">{claiming ? "Accepting..." : userId ? "Accept paid favour" : "Sign in to accept"}</button>
+                {claimNote && <p role="alert" className="text-xs text-gray-700">{claimNote}</p>}
               </>
             )}
             {paymentStep === "fund" && (
@@ -4124,6 +4180,20 @@ function TaskDetail({
               </p>
             )}
             {paymentStep === "done" && <p className="text-xs text-gray-500">Payment settled. This favour is done.</p>}
+            {paymentStep === "held" && (isPoster ? (
+              <>
+                <p className="text-xs text-gray-500">
+                  {escrowRecord?.refundable
+                    ? `Nobody was paid. Your $${currentTask.bountyUsdc} USDC is ready to come back to you.`
+                    : `Nobody was paid. Your $${currentTask.bountyUsdc} USDC stays held on World Chain${escrowRecord ? ` until ${new Date(Number(escrowRecord.deadline) * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : ""}. Then you can reclaim it.`}
+                </p>
+                {escrowRecord?.refundable && <a href={`/task/${currentTask.id}`} className="w-full min-h-[48px] rounded-xl bg-gray-900 text-white text-sm font-semibold flex items-center justify-center">Reclaim your USDC</a>}
+              </>
+            ) : (
+              <p className="text-xs text-gray-500">This favour closed without a payment. The USDC goes back to the person who asked.</p>
+            ))}
+            {paymentStep === "refunded" && <p className="text-xs text-gray-500">{isPoster ? `Refunded. $${currentTask.bountyUsdc} USDC went back to your wallet.` : "Refunded. The USDC went back to the person who asked."}</p>}
+            {paymentStep === "closed" && <p className="text-xs text-gray-500">This favour closed before it was funded. No money moved.</p>}
             {paymentNote && <p role="status" className="text-xs text-gray-600">{paymentNote}</p>}
           </section>
         )}
@@ -4555,7 +4625,7 @@ function TaskDetail({
             No window.confirm here: World App's webview suppresses native
             dialogs, which made this button a silent no-op (Oscar, 2026-07-31).
             Two-tap confirm instead, and failures are surfaced, never swallowed. */}
-        {isPoster && (currentTask.status === "open" || currentTask.status === "claimed") && (
+        {isPoster && (currentTask.status === "open" || currentTask.status === "claimed") && !(currentTask.rewardType === "usdc-v2" && currentTask.escrowTxHash) && (
           <div className="flex flex-col gap-2">
             <button
               onClick={async () => {
