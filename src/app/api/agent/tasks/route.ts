@@ -79,12 +79,13 @@ export async function GET(req: NextRequest) {
       if (t.status === "completed" || t.status === "failed") {
         // A public id, never the wallet: this list answers any key holder and any in-app request.
         base.claimant = publicIdOrSame(t.claimant);
-        base.proofImageUrl = toApiTask(t).proofImageUrl;
-        base.attestationTxHash = t.attestationTxHash;
-        if (t.verificationResult) {
+        const visible = toApiTask(t);
+        base.proofImageUrl = visible.proofImageUrl;
+        base.attestationTxHash = visible.attestationTxHash;
+        if (visible.verificationResult) {
           base.verificationResult = {
-            verdict: t.verificationResult.verdict,
-            confidence: t.verificationResult.confidence,
+            verdict: visible.verificationResult.verdict,
+            confidence: visible.verificationResult.confidence,
           };
         }
       }

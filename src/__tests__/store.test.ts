@@ -296,7 +296,7 @@ describe("completeTask", () => {
     });
   }
 
-  it("still reopens a FavourPots (version 4) favour on fail: its release pays whoever holds it", async () => {
+  it("keeps the first helper on a funded FavourPots failure", async () => {
     const task = await createTask({ poster: "p", description: "pots", location: "x", bountyUsdc: 5, deadlineHours: 1 });
     await claimTask(task.id, "0x244eee7101fee95d5040452d235dea5a5baa786b");
     const raw = JSON.parse(mockStore.get(`task:${task.id}`)!);
@@ -304,8 +304,8 @@ describe("completeTask", () => {
     mockStore.set(`task:${task.id}`, JSON.stringify(raw));
     await submitProof(task.id, "url", "bad proof");
     const result = await completeTask(task.id, { verdict: "fail", reasoning: "no", confidence: 0.3 }, await decisionFor(task.id));
-    expect(result!.status).toBe("open");
-    expect(result!.claimant).toBeNull();
+    expect(result!.status).toBe("claimed");
+    expect(result!.claimant).toBeTruthy();
   });
 });
 
@@ -507,11 +507,11 @@ describe("a bound funded favour stays with its helper on every decline", () => {
     expect(done!.claimant).toBe(ANA);
   });
 
-  it("FavourPots (version 4) still reopens on a decline: its release pays whoever holds it", async () => {
+  it("keeps the first helper on a funded FavourPots decline", async () => {
     const id = await flaggedBound(4);
     const t = await posterConfirm(id, false, await decisionFor(id));
-    expect(t!.status).toBe("open");
-    expect(t!.claimant).toBeNull();
+    expect(t!.status).toBe("claimed");
+    expect(t!.claimant).toBeTruthy();
   });
 });
 

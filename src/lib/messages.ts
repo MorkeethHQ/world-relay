@@ -12,6 +12,7 @@ export type Message = {
   // message every helper may read, or absent on a message written before
   // claim ids existed.
   claimId?: string;
+  followUpProofId?: string;
 };
 
 export { SHARED, claimTag, type ClaimTag } from "./claim-epoch";
@@ -20,7 +21,7 @@ import { SHARED, claimTag, type ClaimTag } from "./claim-epoch";
 const MSG_PREFIX = "msgs:";
 const localCache = new Map<string, Message[]>();
 
-export async function addMessage(taskId: string, sender: string, text: string, claim: ClaimTag): Promise<Message> {
+export async function addMessage(taskId: string, sender: string, text: string, claim: ClaimTag, followUpProofId?: string): Promise<Message> {
   const msg: Message = {
     id: crypto.randomUUID(),
     taskId,
@@ -28,6 +29,7 @@ export async function addMessage(taskId: string, sender: string, text: string, c
     text,
     timestamp: new Date().toISOString(),
     ...(claim ? { claimId: claim } : {}),
+    ...(followUpProofId ? { followUpProofId } : {}),
   };
 
   const cached = localCache.get(taskId) || [];

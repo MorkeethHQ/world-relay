@@ -1,3 +1,4 @@
+import { bookedPotsDepositStatus } from "@/lib/funded-pots";
 import { recordProofConsent } from "@/lib/proof-consent";
 import { createHash } from "node:crypto";
 import { campaignIntakePaused } from "@/lib/contribution-responses";
@@ -33,6 +34,7 @@ import { getCampaign } from "@/lib/campaigns";
 import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { recordReferralActivation } from "@/lib/referral";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
+import { hasPrivateProof } from "@/lib/task-visibility";
 import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
 import { recordPointsOwed } from "@/lib/points-owed";
 import { buildContribution, checkCompletedTask, claimCompletionSlot, recordTaskCompletion } from "@/lib/completions";
@@ -181,7 +183,7 @@ export async function POST(req: NextRequest) {
   }
 
   const task = await getTask(taskId);
-  if (!task) {
+  if (!task || (isHiddenTask(task) && !task.welcomeFor && task.claimant?.toLowerCase() !== submitter?.toLowerCase())) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 });
   }
 
@@ -382,6 +384,14 @@ export async function POST(req: NextRequest) {
 
   // An open favour with a funded v2/v3 escrow on it pays one wallet, read
   // from the chain. Only that wallet may take it (FAVOUR14 round 1, finding 10).
+  if (task.escrowV2Version === 4) {
+    const status = await bookedPotsDepositStatus(task);
+    if (status !== "funded") {
+      return NextResponse.json({ error: status === "closed" ? "This escrow is no longer funded." : "Payment could not be verified. Try again shortly." },
+        { status: status === "closed" ? 409 : 503 });
+    }
+  }
+
   let boundPayee: string | null = null;
   if (boundEscrowOpen(task)) {
     const record = await getEscrowV2Record(taskId, task.escrowV2Address as `0x${string}`).catch(() => null);
@@ -393,7 +403,7 @@ export async function POST(req: NextRequest) {
     boundPayee = record.recipient;
   }
 
-  const proofImageUrls = isHiddenTask(task)
+  const proofImageUrls = hasPrivateProof(task)
     ? proofImages.map((img: string) => `data:image/jpeg;base64,${img.replace(/^data:image\/\w+;base64,/, "")}`)
     : await Promise.all(proofImages.map((img: string, i: number) => uploadProofImage(img, taskId, i)));
   const savedProof = await submitProof(
@@ -403,7 +413,7 @@ export async function POST(req: NextRequest) {
     proofImageUrls.length > 0 ? proofImageUrls : null,
     submitter,
     claimantLevel === "orb" || claimantLevel === "device" || claimantLevel === "wallet" ? claimantLevel : null,
-    { boundPayee },
+    { boundPayee, claimId: task.claimId ?? null, status: task.status },
   );
   // The store refused the proof: someone else holds the favour now, or another
   // write held it. Nothing was saved, so nothing is checked, credited or paid
@@ -412,13 +422,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Someone else is already working on this", code: "proof_not_saved" }, { status: 409 });
   }
   let duplicateWarning: string | null = null;
-  if (proofImages.length > 0 && redis && !isHiddenTask(task) && !isHiddenTask(savedProof)) {
+  if (proofImages.length > 0 && redis && !hasPrivateProof(task) && !hasPrivateProof(savedProof)) {
     const imgHash = await computeImageHash(proofImages[0]);
     const hashKey = `proofhash:${imgHash}`;
     const existing = await redis.get<string>(hashKey);
     if (existing && existing !== taskId) {
       const earlier = await getTask(existing);
-      if (earlier && !isHiddenTask(earlier)) duplicateWarning = "This image has been used on another favour";
+      if (earlier && !hasPrivateProof(earlier)) duplicateWarning = "This image has been used on another favour";
     }
     await redis.set(hashKey, taskId, { ex: 86400 * 30 });
   }
@@ -581,7 +591,7 @@ export async function POST(req: NextRequest) {
       // the poster may have declined and another helper taken the favour
       // (FAVOUR13 review, finding 5).
       if (!(await setFollowUp(taskId, followUpQ, result.confidence, checked))) return verdictNotApplied();
-      await postFollowUpQuestion(taskId, claim, followUpQ, result.confidence);
+      await postFollowUpQuestion(taskId, claim, followUpQ, result.confidence, checked.proofSubmissionId ?? undefined);
     } else {
       await postVerificationResult(taskId, claim, result.verdict, result.reasoning, task.bountyUsdc, result.confidence, task.rewardType);
       notifyFlagged(task.poster, task.description).catch(console.error);
@@ -890,8 +900,8 @@ export async function POST(req: NextRequest) {
 
   // On-chain attestation (non-critical, after payment)
   let attestationTxHash: string | null = null;
-  const attestationTask = !isHiddenTask(task) && (result.verdict === "pass" || result.verdict === "flag") ? await getTask(taskId) : null;
-  if (attestationTask && !isHiddenTask(attestationTask) && (result.verdict === "pass" || result.verdict === "flag")) {
+  const attestationTask = !hasPrivateProof(task) && (result.verdict === "pass" || result.verdict === "flag") ? await getTask(taskId) : null;
+  if (attestationTask && !hasPrivateProof(attestationTask) && (result.verdict === "pass" || result.verdict === "flag")) {
     attestationTxHash = await postAttestation(
       taskId,
       task.description,

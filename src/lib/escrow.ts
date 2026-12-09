@@ -1,4 +1,4 @@
-import { createWalletClient, createPublicClient, http, parseUnits, formatUnits } from "viem";
+import { createWalletClient, createPublicClient, http, parseUnits, formatUnits, encodeFunctionData, keccak256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { worldchain } from "viem/chains";
 import { getRedis } from "./redis";
@@ -232,6 +232,9 @@ type SettlementState = {
   released: boolean;
   forwarded: boolean;
   forwardTx: string | null;
+  forwardBytes?: `0x${string}`;
+  forwardSigner?: string;
+  forwardRecipient?: string;
 };
 
 function isValidRecipient(addr?: string | null): boolean {
@@ -285,19 +288,28 @@ async function forwardPayout(
   // recorded forwardTx on-chain. Only re-send if it definitively reverted; if it
   // succeeded, adopt it; if still unknown/pending, back off (return null) rather
   // than risk a second transfer.
-  const prior = await loadSettlement(onChainId);
-  if (prior?.forwardTx) {
+  const redis = getRedis();
+  if (!redis) return null;
+  const key = `settle:${onChainId}`;
+  const raw = await redis.get<SettlementState | string>(key);
+  const prior = typeof raw === "string" ? JSON.parse(raw) as SettlementState : raw;
+  if (!prior?.released || (prior.forwardRecipient && prior.forwardRecipient !== recipient.toLowerCase())) return null;
+  if (prior.forwarded) return prior.forwardTx;
+  if (prior.forwardTx) {
     try {
-      const rcpt = await pub.getTransactionReceipt({ hash: prior.forwardTx as `0x${string}` });
-      if (rcpt?.status === "success") {
-        await saveSettlement(onChainId, { released: true, forwarded: true, forwardTx: prior.forwardTx });
+      const receipt = await pub.getTransactionReceipt({ hash: prior.forwardTx as `0x${string}` });
+      if (receipt.transactionHash.toLowerCase() !== prior.forwardTx.toLowerCase()) return null;
+      if (receipt.status === "success") {
+        await saveSettlement(onChainId, { ...prior, forwarded: true });
         return prior.forwardTx;
       }
-      // rcpt exists but reverted -> safe to re-send below.
+      if (receipt.status !== "reverted") return null;
     } catch {
-      // Receipt not found yet: the prior transfer may still be pending. Do NOT
-      // send a second one; let the next reconcile pass resolve it.
-      console.error(`[Escrow] Task ${onChainId}: prior forwardTx ${prior.forwardTx} unresolved, backing off to avoid double-pay`);
+      // Only rebroadcast the identical, already reserved transaction.
+      if (prior.forwardBytes && prior.forwardSigner === wallet.account.address.toLowerCase() &&
+          keccak256(prior.forwardBytes) === prior.forwardTx) {
+        await wallet.client.sendRawTransaction({ serializedTransaction: prior.forwardBytes }).catch(() => null);
+      }
       return null;
     }
   }
@@ -314,35 +326,41 @@ async function forwardPayout(
     const communityRate = await pub.readContract({ address: ESCROW_ADDRESS, abi: ESCROW_ABI, functionName: "communityRate" });
     const payout = bountyAmount - (bountyAmount * feeRate) / BigInt(10000) - (bountyAmount * communityRate) / BigInt(10000);
 
-    const transferHash = await wallet.client.writeContract({
-      address: USDC_ADDRESS,
-      abi: USDC_TRANSFER_ABI,
-      functionName: "transfer",
-      args: [recipient, payout],
-    });
-    // Persist the hash BEFORE awaiting the receipt, so a receipt timeout can't lose
-    // it: the guard above will resolve this exact tx on the next attempt instead of
-    // sending a duplicate.
-    await saveSettlement(onChainId, { released: true, forwarded: false, forwardTx: transferHash });
+    const data = encodeFunctionData({ abi: USDC_TRANSFER_ABI, functionName: "transfer", args: [recipient, payout] });
+    const prepared = await wallet.client.prepareTransactionRequest({ to: USDC_ADDRESS, data });
+    const serializedTransaction = await wallet.client.signTransaction(prepared);
+    const transferHash = keccak256(serializedTransaction);
+    const reserved: SettlementState = {
+      released: true, forwarded: false, forwardTx: transferHash, forwardBytes: serializedTransaction,
+      forwardSigner: wallet.account.address.toLowerCase(), forwardRecipient: recipient.toLowerCase(),
+    };
+    const locked = await redis.eval(`
+      local raw = redis.call('GET', KEYS[1])
+      if not raw then return 0 end
+      local row = cjson.decode(raw)
+      local hash = row.forwardTx
+      if hash == nil or hash == cjson.null then hash = '' end
+      if not row.released or row.forwarded or hash ~= ARGV[1] then return 0 end
+      redis.call('SET', KEYS[1], ARGV[2])
+      return 1
+    `, [key], [prior.forwardTx ?? "", JSON.stringify(reserved)]);
+    if (locked !== 1) return null;
+    await wallet.client.sendRawTransaction({ serializedTransaction });
     const forwardRcpt = await pub.waitForTransactionReceipt({ hash: transferHash });
     // waitForTransactionReceipt does NOT throw on revert — it returns a receipt
     // with status "reverted". Never report a reverted transfer as paid. Keep the
     // hash recorded (forwarded:false) so the double-pay guard resolves it as
     // reverted and safely re-sends on the next attempt.
-    if (forwardRcpt.status !== "success") {
+    if (forwardRcpt.status !== "success" || forwardRcpt.transactionHash.toLowerCase() !== transferHash.toLowerCase()) {
       console.error(`[Escrow] Task ${onChainId}: forward transfer ${transferHash} reverted on-chain`);
-      await saveSettlement(onChainId, { released: true, forwarded: false, forwardTx: transferHash });
+
       return null;
     }
 
-    await saveSettlement(onChainId, { released: true, forwarded: true, forwardTx: transferHash });
+    await saveSettlement(onChainId, { ...reserved, forwarded: true });
     return transferHash;
   } catch (err) {
     console.error(`[Escrow] Forward payout failed for task ${onChainId}:`, err);
-    // Preserve any forwardTx we recorded above (do NOT null it) so the guard can
-    // resolve it on retry rather than re-sending.
-    const cur = await loadSettlement(onChainId);
-    await saveSettlement(onChainId, { released: true, forwarded: false, forwardTx: cur?.forwardTx ?? null });
     return null;
   }
 }

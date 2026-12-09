@@ -1,4 +1,4 @@
-import { isHiddenTask } from "./task-visibility";
+import { hasPrivateProof, isHiddenTask } from "./task-visibility";
 export { isHiddenTask } from "./task-visibility";
 import type { Task } from "./types";
 import { coarse, isWallet, publicId, sameWallet, scrubAddresses } from "./public-id";
@@ -145,6 +145,14 @@ export function toApiTask(task: Task, viewer: Viewer = null): ApiTask {
   out.isClaimant = role.isClaimant;
   if (role.isOwnTask && task.proofSubmissionId) out.proofSubmissionId = task.proofSubmissionId;
   if (role.isOwnTask || role.isClaimant) return out as ApiTask;
+  if (hasPrivateProof(task)) {
+    out.proofNote = null;
+    out.proofImageUrl = null;
+    out.proofImages = null;
+    out.verificationResult = null;
+    out.aiFollowUp = null;
+    out.attestationTxHash = null;
+  }
 
   if (isWallet(out.poster)) out.poster = publicId(out.poster);
   if (isWallet(out.claimant)) out.claimant = publicId(out.claimant);

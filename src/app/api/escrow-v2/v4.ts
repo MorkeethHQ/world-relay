@@ -308,19 +308,7 @@ export async function handleV4(
     }
 
     case "verify-released": {
-      if (!task.escrowV2Address || !id) return NextResponse.json({ error: "Not a funded favour" }, { status: 400 });
-      if (task.settlementTx) return NextResponse.json({ released: true, already: true });
-      const rec = await getFavourRecord(id, address);
-      if (!rec || rec.status !== FavourStatus.Released) {
-        return NextResponse.json({ released: false, error: "Chain does not show Released" }, { status: 409 });
-      }
-      let confirmed = await findPotsEventTx(EVENT_FAVOUR_RELEASED, id, address);
-      if (!confirmed && txHash && (await verifyPotsReceipt(txHash, EVENT_FAVOUR_RELEASED, id, address))) confirmed = txHash;
-      if (!confirmed) {
-        return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet, try again shortly" }, { status: 409 });
-      }
-      const updated = await bookRelease(task, confirmed, id, rec.amount, rec.feeBps);
-      return NextResponse.json(updated ? { released: true } : { released: false, error: "The chain shows payment. The app could not match it to an accepted proof and needs to reconcile it." }, { status: updated ? 200 : 409 });
+      return reconcileV4Release(task, txHash);
     }
 
     case "prepare-refund": {
@@ -374,6 +362,24 @@ export async function handleV4(
     default:
       return NextResponse.json({ error: "unknown action" }, { status: 400 });
   }
+}
+
+export async function reconcileV4Release(task: Task, txHash?: string) {
+  const id = idFor(task);
+  const address = addressFor(task);
+  if (!task.escrowV2Address || !id) return NextResponse.json({ error: "Not a funded favour" }, { status: 400 });
+  if (task.settlementTx) return NextResponse.json({ released: true, already: true });
+  const rec = await getFavourRecord(id, address);
+  if (!rec || rec.status !== FavourStatus.Released) {
+    return NextResponse.json({ released: false, error: "Chain does not show Released" }, { status: 409 });
+  }
+  let confirmed = await findPotsEventTx(EVENT_FAVOUR_RELEASED, id, address);
+  if (!confirmed && txHash && (await verifyPotsReceipt(txHash, EVENT_FAVOUR_RELEASED, id, address))) confirmed = txHash;
+  if (!confirmed) {
+    return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet, try again shortly" }, { status: 409 });
+  }
+  const updated = await bookRelease(task, confirmed, id, rec.amount, rec.feeBps);
+  return NextResponse.json(updated ? { released: true } : { released: false, error: "The chain shows payment. The app could not match it to an accepted proof and needs to reconcile it." }, { status: updated ? 200 : 409 });
 }
 
 /** Cron sweep for a pinned version-4 task: refunds to the funder after the deadline. */

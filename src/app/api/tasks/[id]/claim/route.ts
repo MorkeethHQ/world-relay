@@ -1,6 +1,7 @@
+import { bookedPotsDepositStatus } from "@/lib/funded-pots";
 import { campaignIntakePaused } from "@/lib/contribution-responses";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
-import { toApiTask } from "@/lib/task-serializer";
+import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
 import { NextRequest, NextResponse } from "next/server";
 import { claimTask, getTask } from "@/lib/store";
 import { boundEscrowOpen } from "@/lib/claim-epoch";
@@ -37,7 +38,7 @@ export async function POST(
   }
 
   const task = await getTask(id);
-  if (!task) {
+  if (!task || isHiddenTask(task)) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 });
   }
 
@@ -141,6 +142,14 @@ export async function POST(
   // A funded v2/v3 escrow pays only the wallet bound when it was funded. An
   // older reopen could leave such a favour open; only that wallet may take it
   // (FAVOUR13 review, finding 3). The chain says who it is; a failed read refuses.
+  if (task.escrowV2Version === 4) {
+    const status = await bookedPotsDepositStatus(task);
+    if (status !== "funded") {
+      return NextResponse.json({ error: status === "closed" ? "This escrow is no longer funded." : "Payment could not be verified. Try again shortly." },
+        { status: status === "closed" ? 409 : 503 });
+    }
+  }
+
   let boundPayee: string | null = null;
   if (boundEscrowOpen(task)) {
     const record = await getEscrowV2Record(id, task.escrowV2Address as `0x${string}`).catch(() => null);

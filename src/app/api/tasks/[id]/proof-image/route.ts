@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTask } from "@/lib/store";
 import { getAuthedAddress } from "@/lib/session";
-import { isHiddenTask, viewerRole } from "@/lib/task-serializer";
+import { viewerRole } from "@/lib/task-serializer";
+import { hasPrivateProof } from "@/lib/task-visibility";
 import { sameWallet } from "@/lib/public-id";
 
 // Streams a task's proof image. Task JSON no longer carries base64 blobs
@@ -16,7 +17,7 @@ export async function GET(
   const { id } = await params;
   const task = await getTask(id);
   if (!task) return new NextResponse("Not found", { status: 404 });
-  const privateProof = isHiddenTask(task);
+  const privateProof = hasPrivateProof(task);
   if (privateProof) {
     const viewer = getAuthedAddress(req, Date.now());
     const role = viewerRole(task, viewer);

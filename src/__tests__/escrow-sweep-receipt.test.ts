@@ -18,6 +18,7 @@ const history = vi.hoisted(() => new Map<string, Set<string>>());
 vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
     get: async (key: string) => saved.get(key) ?? null,
+    set: async (key: string, value: string) => { saved.set(key, value); return "OK"; },
     sadd: async (key: string, hash: string) => {
       if (!history.has(key)) history.set(key, new Set());
       history.get(key)!.add(hash);
@@ -189,4 +190,16 @@ it("retains the refund identity if broadcasting is interrupted after the chain a
   chain.sendRawTransaction.mockRejectedValueOnce(new Error("Broadcast response lost"));
   await expect(refundExpiredEscrowV2(taskId, address)).rejects.toThrow("Broadcast response lost");
   expect(saved.get(`escrow-refund:${address.toLowerCase()}:${id.toLowerCase()}`)).toContain(hash);
+});
+
+it("finds a confirmed historical refund outside the recent scan", async () => {
+  const address = escrowV2Address();
+  const id = escrowV2TaskId(taskId);
+  const event = { address, topics: [ESCROW_V2_EVENT_REFUNDED, id], transactionHash: hash };
+  chain.readContract.mockResolvedValueOnce({ status: 3, deadline: BigInt(1) });
+  chain.getBlockNumber.mockResolvedValue(BigInt(10_000));
+  chain.getLogs.mockImplementation(async ({ toBlock }) => toBlock === BigInt(7_000) ? [event] : []);
+  chain.getTransactionReceipt.mockResolvedValue({ status: "success", logs: [event] });
+  expect(await refundExpiredEscrowV2(taskId, address)).toEqual({ txHash: hash });
+  expect(chain.sendRawTransaction).not.toHaveBeenCalled();
 });

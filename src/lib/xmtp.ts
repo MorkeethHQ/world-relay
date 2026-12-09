@@ -180,10 +180,11 @@ async function resolveThread(taskId: string): Promise<XmtpThreadInfo | null> {
 export async function postToThread(
   taskId: string,
   claim: ClaimTag,
-  message: string
+  message: string,
+  followUpProofId?: string,
 ): Promise<boolean> {
   // Always store the message so the web UI shows it, even if XMTP send fails
-  await addMessage(taskId, "relay-bot", message, claim);
+  await addMessage(taskId, "relay-bot", message, claim, followUpProofId);
   if (!(await claimIsCurrent(taskId, claim))) return true;
 
   const thread = await resolveThread(taskId);
@@ -270,8 +271,8 @@ export async function postClaimBriefing(taskId: string, claim: ClaimTag, briefin
   await postToThread(taskId, claim, `${briefing}\n\nSubmit your proof photo when ready.`);
 }
 
-export async function postFollowUpQuestion(taskId: string, claim: ClaimTag, question: string, confidence: number): Promise<void> {
-  await postToThread(taskId, claim, `Confidence ${Math.round(confidence * 100)}% — need more info.\n\n${question}\n\nReply here, then tap "Re-evaluate".`);
+export async function postFollowUpQuestion(taskId: string, claim: ClaimTag, question: string, confidence: number, proofSubmissionId?: string): Promise<void> {
+  await postToThread(taskId, claim, `Confidence ${Math.round(confidence * 100)}% — need more info.\n\n${question}\n\nReply here, then tap "Re-evaluate".`, proofSubmissionId);
 }
 
 export async function postReEvaluationResult(

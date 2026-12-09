@@ -126,7 +126,7 @@ describe("POST /api/tasks/[id]/followup", () => {
     stored.aiFollowUp = { question: "TEST DATA: which door?", status: "pending", initialConfidence: 0.4 } as any;
     if (funded) stored.onChainId = 9;
     await mem.current!.client.set(`task:${t.id}`, JSON.stringify(stored));
-    await addMessage(t.id, "relay-bot", "AI FOLLOW-UP: TEST DATA: which door?", claimTag(stored));
+    await addMessage(t.id, "relay-bot", "AI FOLLOW-UP: TEST DATA: which door?", claimTag(stored), stored.proofSubmissionId);
     await addMessage(t.id, CLAIMANT, "the blue one", claimTag(stored));
     return t.id;
   }
@@ -201,7 +201,7 @@ describe("POST /api/tasks/[id]/followup", () => {
     const id = await pendingFollowUp(true);
     const stored = (await getTask(id))!;
     await mem.current!.client.del(`msgs:${id}`);
-    await addMessage(id, "relay-bot", "Confidence 70% need more info. TEST DATA: which door? Reply here.", claimTag(stored));
+    await addMessage(id, "relay-bot", "Confidence 70% need more info. TEST DATA: which door? Reply here.", claimTag(stored), stored.proofSubmissionId);
     await addMessage(id, "relay-bot", "TEST DATA: a bot note", claimTag(stored));
     const res = await followup(id, CLAIMANT);
     expect(res.status).toBe(400);
@@ -241,7 +241,7 @@ describe("claim and follow-up answer with the public task view", () => {
     stored.proofSubmissionId = "ps-test";
     stored.aiFollowUp = { question: "TEST DATA: which door?", status: "pending", initialConfidence: 0.4 } as any;
     await mem.current!.client.set(`task:${id}`, JSON.stringify(stored));
-    await addMessage(id, "relay-bot", "AI FOLLOW-UP: TEST DATA: which door?", claimTag(stored));
+    await addMessage(id, "relay-bot", "AI FOLLOW-UP: TEST DATA: which door?", claimTag(stored), stored.proofSubmissionId);
     await addMessage(id, CLAIMANT, "the blue one", claimTag(stored));
     const res = await followup(id, CLAIMANT);
     expect(res.status).toBe(200);
@@ -249,4 +249,19 @@ describe("claim and follow-up answer with the public task view", () => {
     expect(text).not.toContain("TESTDATA");
     expect(text).not.toContain("TESTCODE");
   });
+});
+
+it("a matching question about an older proof cannot authorize re-evaluation", async () => {
+  const id = await openPointsTask();
+  await claim(id.id, { claimant: CLAIMANT }, CLAIMANT);
+  const stored = (await getTask(id.id))!;
+  Object.assign(stored, {
+    proofImageUrl: "data:image/jpeg;base64,AAAA",
+    proofSubmissionId: "replacement",
+    aiFollowUp: { question: "Which door?", status: "pending", initialConfidence: 0.7 },
+  });
+  await mem.current!.client.set(`task:${id.id}`, JSON.stringify(stored));
+  await addMessage(id.id, "relay-bot", "Which door?", claimTag(stored), "original-proof");
+  await addMessage(id.id, CLAIMANT, "Blue", claimTag(stored));
+  expect((await followup(id.id, CLAIMANT)).status).toBe(409);
 });

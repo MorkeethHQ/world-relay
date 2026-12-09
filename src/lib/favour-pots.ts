@@ -1,3 +1,4 @@
+import { scanEscrowEvent } from "./escrow-event-scan";
 import { refundRetryReady } from "./escrow-refund-attempt";
 import { campaignPayoutsHeld, campaignPayoutHoldMessage } from "./campaign-payout-hold";
 /**
@@ -265,21 +266,7 @@ export async function findPotsEventTx(
   address = favourPotsAddress()
 ): Promise<string | null> {
   try {
-    const client = publicClient();
-    const head = await client.getBlockNumber();
-    const chunk = BigInt(100);
-    for (let i = 0; i < 30; i++) {
-      const toBlock = head - chunk * BigInt(i);
-      if (toBlock < BigInt(0)) break;
-      const fromBlock = toBlock >= chunk - BigInt(1) ? toBlock - (chunk - BigInt(1)) : BigInt(0);
-      const logs = await client.getLogs({ address, fromBlock, toBlock });
-      const hit = logs.find(
-        (l) => l.topics[0]?.toLowerCase() === topic0.toLowerCase() && l.topics[1]?.toLowerCase() === topic1.toLowerCase()
-      );
-      if (hit?.transactionHash) return hit.transactionHash;
-      if (fromBlock === BigInt(0)) break;
-    }
-    return null;
+    return await scanEscrowEvent(publicClient(), address, topic0, topic1, topic0 !== EVENT_FAVOUR_FUNDED);
   } catch {
     return null;
   }

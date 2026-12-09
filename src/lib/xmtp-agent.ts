@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { listTasks, createTask, getTask } from "./store";
+import { hasPrivateProof } from "./task-visibility";
 import { isPublicTask } from "./task-serializer";
 import type { Task } from "./types";
 import { AGENT_REGISTRY } from "./agents";
@@ -150,7 +151,7 @@ async function handleToolCall(
       `Reward: ${rewardAmountLabel(task)}`,
     ];
     if (task.claimant) lines.push(`Claimed by: ${task.claimant.slice(0, 8)}...`);
-    if (task.verificationResult) {
+    if (!hasPrivateProof(task) && task.verificationResult) {
       lines.push(`Verdict: ${task.verificationResult.verdict} (${Math.round(task.verificationResult.confidence * 100)}%)`);
       lines.push(`Reason: ${String(task.verificationResult.reasoning).slice(0, 100)}`);
     }

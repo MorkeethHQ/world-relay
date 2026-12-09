@@ -41,8 +41,8 @@ vi.mock("@/lib/ai-chat", () => ({
 vi.mock("@/lib/reputation", () => rep);
 vi.mock("@/lib/messages", () => ({
   scopeToClaim: (m: unknown[]) => m,
-  getMessages: async () => [
-    { sender: "relay-bot", text: "AI FOLLOW-UP: Which city are you in?" },
+  getMessages: async (id: string) => [
+    { sender: "relay-bot", text: "AI FOLLOW-UP: Which city are you in?", followUpProofId: JSON.parse(kv.get(`task:${id}`) ?? "{}").proofSubmissionId },
     { sender: "0xAna0000000000000000000000000000000000001", text: "Lagos" },
   ],
 }));

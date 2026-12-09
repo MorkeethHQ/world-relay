@@ -40,3 +40,17 @@ it("delivers live guest events only when the current task is public", async () =
     removeClient(controller);
   }
 });
+
+it("scrubs wallet text in events before delivering to a guest", async () => {
+  const enqueue = vi.fn();
+  const controller = { enqueue } as unknown as ReadableStreamDefaultController;
+  addClient(controller);
+  try {
+    const wallet = "0x" + "aa".repeat(20);
+    await broadcastEvent("task:created", { taskId: "public", description: `Help ${wallet}`, location: wallet });
+    const data = new TextDecoder().decode(enqueue.mock.calls[0][0]);
+    expect(data).not.toContain(wallet);
+  } finally {
+    removeClient(controller);
+  }
+});

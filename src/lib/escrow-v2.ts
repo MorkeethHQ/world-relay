@@ -1,3 +1,4 @@
+import { scanEscrowEvent } from "./escrow-event-scan";
 import { refundRetryReady, readRefundAttempt, reserveRefundAttempt, refundSubmissionHashes, saveRefundHash } from "./escrow-refund-attempt";
 /**
  * FavourEscrowV2 — the new money rail (World Chain mainnet, chain id 480).
@@ -69,6 +70,8 @@ export function isLegacyEscrowVersion(version: number | null | undefined): boole
  * The deployed, source-verified default. The ONLY place this literal may
  * exist outside its own guard test. Everything else calls escrowV2Address().
  */
+export const ORIGINAL_ESCROW_V2_ADDRESS = "0x4a86A95E91AD92e47C7c08edBb01dcB2219bC47C" as const;
+
 export const DEFAULT_ESCROW_V2_ADDRESS =
   "0x61041dfC405D6CeA57653B8E8BCBDA209214682f" as const;
 
@@ -463,9 +466,6 @@ export function buildRefundTransaction(
  * below scans backwards in RPC-sized chunks; verify actions run within the
  * signing session, so the event is always near the head.
  */
-const LOG_SCAN_CHUNK = BigInt(100); // public RPC hard cap per eth_getLogs request
-const LOG_SCAN_CHUNKS = 30; // ~3000 blocks ≈ 100 minutes of World Chain
-
 export async function findEscrowV2EventTx(
   appTaskId: string,
   eventTopic0: `0x${string}`,
@@ -473,25 +473,8 @@ export async function findEscrowV2EventTx(
 ): Promise<string | null> {
   if (!contractAddress && !escrowV2Enabled()) return null;
   try {
-    const client = publicClient();
-    const head = await client.getBlockNumber();
-    const taskIdHash = escrowV2TaskId(appTaskId).toLowerCase();
-    const address = contractAddress ?? escrowV2Address();
-    for (let i = 0; i < LOG_SCAN_CHUNKS; i++) {
-      const toBlock = head - LOG_SCAN_CHUNK * BigInt(i);
-      if (toBlock < BigInt(0)) break;
-      const fromBlock =
-        toBlock >= LOG_SCAN_CHUNK - BigInt(1) ? toBlock - (LOG_SCAN_CHUNK - BigInt(1)) : BigInt(0);
-      const logs = await client.getLogs({ address, fromBlock, toBlock });
-      const hit = logs.find(
-        (log) =>
-          log.topics[0]?.toLowerCase() === eventTopic0.toLowerCase() &&
-          log.topics[1]?.toLowerCase() === taskIdHash
-      );
-      if (hit?.transactionHash) return hit.transactionHash;
-      if (fromBlock === BigInt(0)) break;
-    }
-    return null;
+    return await scanEscrowEvent(publicClient(), contractAddress ?? escrowV2Address(),
+      eventTopic0, escrowV2TaskId(appTaskId), eventTopic0 !== ESCROW_V2_EVENT_FUNDED);
   } catch {
     return null;
   }

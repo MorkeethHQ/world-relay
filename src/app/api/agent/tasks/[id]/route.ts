@@ -1,3 +1,4 @@
+import { toApiTask } from "@/lib/task-serializer";
 import { NextRequest, NextResponse } from "next/server";
 import { isHiddenTask } from "@/lib/task-serializer";
 import { getTask, cancelTask } from "@/lib/store";
@@ -21,6 +22,7 @@ export async function GET(
     return NextResponse.json({ error: "Task not found" }, { status: 404 });
   }
 
+  const visible = toApiTask(task);
   return NextResponse.json({
     task: {
       id: task.id,
@@ -36,10 +38,10 @@ export async function GET(
       status: task.status,
       onChainId: task.onChainId,
       escrowTxHash: task.escrowTxHash,
-      proofImageUrl: task.proofImageUrl,
-      proofNote: task.proofNote,
-      verificationResult: task.verificationResult,
-      attestationTxHash: task.attestationTxHash,
+      proofImageUrl: visible.proofImageUrl,
+      proofNote: visible.proofNote,
+      verificationResult: visible.verificationResult,
+      attestationTxHash: visible.attestationTxHash,
       agentName: task.agent?.name,
       createdAt: task.createdAt,
     },

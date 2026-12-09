@@ -43,6 +43,7 @@ vi.mock("@/lib/favour-pots", async (orig) => {
 });
 
 import { createTask, claimTask, submitProof, completeTask, setFollowUp, resolveFollowUp, posterConfirm, getTask, lockPaymentClaim, markEscrowV2Settled, releaseUncheckedProof } from "@/lib/store";
+import { GET as getProofImage } from "@/app/api/tasks/[id]/proof-image/route";
 import { GET as readThread } from "@/app/api/tasks/[id]/messages/route";
 import { POST as postCommand } from "@/app/api/tasks/[id]/command/route";
 import { POST as claimRoute } from "@/app/api/tasks/[id]/claim/route";
@@ -342,4 +343,58 @@ it("leaves a replacement proof in place when an older verification fails to run"
   const second = (await submitProof(id, null, "replacement proof", null, ANA))!;
   await releaseUncheckedProof(id, true, { claimant: ANA, claimId: first.claimId!, proofSubmissionId: first.proofSubmissionId! });
   expect(await getTask(id)).toMatchObject({ status: "claimed", proofSubmissionId: second.proofSubmissionId, proofNote: "replacement proof" });
+});
+
+it("a funded FavourPots helper retains their claim after failure and may revise", async () => {
+  const { id, decided } = await flaggedWithFollowUp(potsFunded);
+  await resolveFollowUp(id, { verdict: "fail", reasoning: "Test proof needs revision", confidence: 0.9 }, decided);
+  expect(await claimTask(id, BEN)).toBeNull();
+  expect(await submitProof(id, null, "Another person's work", null, BEN)).toBeNull();
+  expect(await submitProof(id, null, "Revised work", null, ANA)).toMatchObject({ claimant: ANA, claimId: decided.claimId });
+});
+
+it("does not turn a delayed submission for an ended claim into a new claim", async () => {
+  const id = await newTask();
+  const first = (await submitProof(id, null, "First proof", null, ANA))!;
+  const claimId = first.claimId!;
+  await completeTask(id, { verdict: "fail", reasoning: "Test failure", confidence: 0.9 }, { claimant: ANA, claimId, proofSubmissionId: first.proofSubmissionId! });
+  expect((await getTask(id))?.status).toBe("open");
+  expect(await submitProof(id, null, "A delayed note", null, ANA, undefined, { claimId })).toBeNull();
+});
+
+it("returns no hidden favour to a new helper", async () => {
+  const id = await newTask({ hiddenAt: "2026-12-01" });
+  const result = await claimRoute(new NextRequest(`http://localhost/api/tasks/${id}/claim`, {
+    method: "POST", headers: { cookie: cookie(ANA) }, body: JSON.stringify({ claimant: ANA }),
+  }), { params: Promise.resolve({ id }) });
+  expect(result.status).toBe(404);
+  expect((await row(id)).claimant).toBeNull();
+});
+
+it("keeps a paid review's proof out of the guest task view", async () => {
+  const id = await newTask({ ...boundFunded, companyCampaignId: "project-fixture", claimant: ANA, proofNote: "private proof", proofImageUrl: "https://example.test/fixture", verificationResult: flag });
+  const task = (await getTask(id))!;
+  expect(toApiTask(task)).toMatchObject({ bountyUsdc: 5, proofNote: null, proofImageUrl: null, verificationResult: null });
+  expect(toApiTask(task, POSTER)).toMatchObject({ proofNote: "private proof" });
+});
+
+it("refuses a first claim when the FavourPots deposit has already refunded", async () => {
+  const id = await newTask(potsFunded);
+  chain.favour = { status: FavourStatus.Refunded };
+  const result = await claimRoute(new NextRequest(`http://localhost/api/tasks/${id}/claim`, {
+    method: "POST", headers: { cookie: cookie(ANA) }, body: JSON.stringify({ claimant: ANA }),
+  }), { params: Promise.resolve({ id }) });
+  expect(result.status).toBe(409);
+  expect((await row(id)).claimant).toBeNull();
+});
+
+
+it("streams a paid review image to its parties only", async () => {
+  const id = await newTask({ ...boundFunded, companyCampaignId: "project-fixture", claimant: ANA, proofImageUrl: "data:image/jpeg;base64,AAAA" });
+  const url = `http://localhost/api/tasks/${id}/proof-image?i=0`;
+  const context = { params: Promise.resolve({ id }) };
+  expect((await getProofImage(new NextRequest(url), context)).status).toBe(404);
+  const own = await getProofImage(new NextRequest(url, { headers: { cookie: cookie(POSTER) } }), context);
+  expect(own.status).toBe(200);
+  expect(own.headers.get("Cache-Control")).toBe("private, no-store");
 });

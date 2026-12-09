@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // read a question about the previous helper's proof. Now the question is
 // posted only when the store accepted it, under the claim it is about.
 
+vi.mock("@/lib/funded-pots", () => ({ bookedPotsDepositStatus: async () => "funded" }));
 const POSTER = "0x2222222222222222222222222222222222222222";
 const HELPER = "0xcccccccccccccccccccccccccccccccccccccccc";
 const OTHER = "0xdddddddddddddddddddddddddddddddddddddddd";
@@ -141,7 +142,7 @@ describe("FAVOUR14 round 1: the direct proof path", () => {
     expect((await submit()).status).toBe(409);
     h.boundTo = HELPER;
     await submit();
-    expect(h.proofOpts.at(-1)).toEqual({ boundPayee: HELPER });
+    expect(h.proofOpts.at(-1)).toEqual({ boundPayee: HELPER, claimId: null, status: "open" });
   });
 });
 
@@ -172,7 +173,7 @@ it("refuses a claimed proof when the bound deposit pays another wallet", async (
 
 it.each([{ welcomeFor: HELPER }, { hiddenAt: "2026-12-08T19:00:00Z" }])(
   "keeps private proof media, events and attestations out of public services", async (visibility) => {
-    Object.assign(storedTask, visibility);
+    Object.assign(storedTask, visibility, { claimant: HELPER, status: "claimed" });
     expect((await submit({ proofImages: ["/9j/AAAA"] })).status).toBe(200);
     expect(h.uploaded).toBe(0);
     expect(h.attestations).toBe(0);

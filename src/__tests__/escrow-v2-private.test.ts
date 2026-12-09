@@ -259,3 +259,11 @@ it("keeps the escrow state of a hidden favour private", async () => {
   expect((await POST(postReq({ taskId: "task-1", action: "prepare-refund" }, null))).status).toBe(404);
   expect((await GET(getReq("task-1", cookieFor(POSTER)))).status).toBe(200);
 });
+
+it("recovers a version-two deposit pinned by its historical rail even without a saved address", async () => {
+  Object.assign(tasks.get("task-1")!, { escrowV2Address: null, escrowV2Version: 2 });
+  chain.record = { ...chain.record!, funder: POSTER };
+  const response = await POST(postReq({ taskId: "task-1", action: "prepare-refund" }, cookieFor(POSTER)));
+  expect(response.status).toBe(200);
+  expect((await response.json()).payload.transactions[0].to.toLowerCase()).toBe("0x4a86a95e91ad92e47c7c08edbb01dcb2219bc47c");
+});

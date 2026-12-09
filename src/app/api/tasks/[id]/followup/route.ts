@@ -50,19 +50,12 @@ export async function POST(
 
   // Only this claim's thread, never an earlier helper's (round 2 finding 5).
   const messages = scopeToClaim(await getMessages(id), task);
-  // The question is found by its own text, the last time the bot asked it, and
-  // only the helper's own replies after it count (FAVOUR14 round 1, finding 14).
-  // The old marker words were never in the posted question, so the whole
-  // thread, bot lines included, passed as a reply.
-  const question = task.aiFollowUp.question;
-  let followUpIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].sender === "relay-bot" && !!question && messages[i].text.includes(question)) { followUpIndex = i; break; }
+  const followUpIndex = messages.findLastIndex((message) =>
+    message.sender === "relay-bot" && !!task.proofSubmissionId && message.followUpProofId === task.proofSubmissionId);
+  if (followUpIndex < 0) {
+    return NextResponse.json({ error: "This follow-up cannot be matched to the current proof. Please submit your proof again." }, { status: 409 });
   }
-  if (followUpIndex < 0 && !task.claimId) {
-    return NextResponse.json({ error: "This older follow-up cannot be matched to the current proof. Please submit your proof again." }, { status: 409 });
-  }
-  const after = followUpIndex < 0 ? [] : messages.slice(followUpIndex + 1);
+  const after = messages.slice(followUpIndex + 1);
   const holder = task.claimant?.toLowerCase();
   const replied = after.some((m) => !!holder && typeof m.sender === "string" && m.sender.toLowerCase() === holder && m.text.trim().length > 0);
   const threadAfterFollowUp = after

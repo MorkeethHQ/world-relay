@@ -1,10 +1,9 @@
-import { decidedFrom, hasAcceptedProof, hasEscrowBinding, hasPaymentApproval } from "@/lib/claim-epoch";
+import { decidedFrom, hasAcceptedProof, hasEscrowBinding } from "@/lib/claim-epoch";
 import { NextRequest, NextResponse } from "next/server";
 import {
   ESCROW_V2_VERSION,
   ESCROW_V2_FUND_DISCLOSURE,
   ESCROW_V2_EVENT_FUNDED,
-  ESCROW_V2_EVENT_RELEASED,
   ESCROW_V2_EVENT_REFUNDED,
   EscrowV2Status,
   escrowV2Address,
@@ -27,21 +26,17 @@ import {
   getTask,
   lockPaymentClaim,
   markEscrowV2Funded,
-  markEscrowV2Settled,
   markEscrowV2Refunded,
-  recordUnmatchedEscrowPayout,
 } from "@/lib/store";
 import { getAuthedAddress, ownerRefusal } from "@/lib/session";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
-import { recordCompletion, getReputation } from "@/lib/reputation";
-import { recordFavourCompleted, completionPointsFor } from "@/lib/proof-of-favour";
-import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { trackEvent } from "@/lib/track";
 import type { Task } from "@/lib/types";
 import { isHiddenTask } from "@/lib/task-visibility";
 import { reserveEscrowFundingTargets } from "@/lib/escrow-funding-intent";
 import { resolveFundingTarget } from "@/lib/escrow-funding-target";
+import { reconcileBoundRelease } from "./reconcile-release";
 import { handleV4, isV4Task, v4State } from "./v4";
 import {
   FAVOUR_POTS_DISCLOSURE,
@@ -388,65 +383,7 @@ export async function POST(req: NextRequest) {
     // -----------------------------------------------------------------------
     case "verify-released": {
       if (!task) return NextResponse.json({ error: "Task not found" }, { status: 404 });
-      if (task.rewardType !== "usdc-v2" || !task.escrowV2Address) {
-        return NextResponse.json({ error: "Not a funded escrow-v2 task" }, { status: 400 });
-      }
-      if (task.settlementTx) {
-        return NextResponse.json({ released: true, already: true });
-      }
-      const address = pinnedAddress(task);
-      const record = await getEscrowV2Record(taskId, address);
-      if (!record || record.status !== EscrowV2Status.Released) {
-        return NextResponse.json({ released: false, error: "Chain does not show Released" }, { status: 409 });
-      }
-      let confirmedTx = await findEscrowV2EventTx(taskId, ESCROW_V2_EVENT_RELEASED, address);
-      if (!confirmedTx && txHash && (await verifyEscrowV2Receipt(txHash, ESCROW_V2_EVENT_RELEASED, taskId, address))) {
-        confirmedTx = txHash;
-      }
-      if (!confirmedTx) {
-        return NextResponse.json({ released: false, error: "Could not corroborate the release transaction yet — try again shortly" }, { status: 409 });
-      }
-      const paidUsdc = Number(record.amount) / 1_000_000;
-      const updated = hasPaymentApproval(task) && task.claimant?.toLowerCase() === record.recipient.toLowerCase() &&
-        record.amount === usdToUnits(task.bountyUsdc)
-        ? await markEscrowV2Settled(task, confirmedTx, paidUsdc)
-        : null;
-      if (!updated) {
-        const latest = await getTask(taskId);
-        if (latest?.settlementTx === confirmedTx) return NextResponse.json({ released: true, already: true });
-        await recordUnmatchedEscrowPayout(task, confirmedTx, record.recipient, paidUsdc);
-        return NextResponse.json({ released: false, error: "The chain shows payment. The app could not match it to an accepted proof and needs to reconcile it." }, { status: 409 });
-      }
-      if (updated && task.claimant) {
-        // Book the dollars HERE and only here (see reward.ts: hasOnChainEscrow
-        // stays false for v2, so the AI proof-pass path cannot double-book).
-        recordCompletion(
-          task.claimant,
-          paidUsdc,
-          task.verificationResult?.confidence ?? 0.75,
-          task.claimantVerification || undefined,
-          true
-        ).catch(console.error);
-        getReputation(task.claimant)
-          .then((rep) =>
-            recordFavourCompleted(
-              task.claimant!,
-              rep.currentStreak,
-              completionPointsFor(task.rewardType, task.bountyUsdc)
-            )
-          )
-          .catch(console.error);
-        notifyPaymentReleased(task.claimant, paidUsdc).catch(console.error);
-        addNotification({
-          userId: task.claimant,
-          type: "payment_released",
-          title: "Payment released!",
-          body: `$${paidUsdc} USDC sent to your wallet.`,
-          taskId,
-        }).catch(console.error);
-      }
-      trackEvent("escrow_v2_released", { taskId, bounty: paidUsdc }).catch(() => {});
-      return NextResponse.json({ released: !!updated });
+      return reconcileBoundRelease(task, txHash);
     }
 
     // -----------------------------------------------------------------------

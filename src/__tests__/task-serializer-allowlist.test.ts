@@ -141,7 +141,7 @@ describe("toApiTask sends the allow list and nothing else", () => {
     const t = fullTask();
     t.proofImageUrl = "data:image/jpeg;base64,AAAA";
     t.proofImages = [t.proofImageUrl, "https://img.example/2.jpg"];
-    const out = toApiTask(t);
+    const out = toApiTask(t, t.poster);
     expect(out.proofImageUrl).toBe("/api/tasks/t1/proof-image?i=0");
     expect(out.proofImages).toEqual(["/api/tasks/t1/proof-image?i=0", "https://img.example/2.jpg"]);
   });

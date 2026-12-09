@@ -1,3 +1,4 @@
+import { bookedPotsDepositStatus } from "./funded-pots";
 import { getTask, claimTask, submitProof } from "./store";
 import { postClaimNotification, postClaimBriefing } from "./xmtp";
 import { generateClaimBriefing } from "./ai-chat";
@@ -288,6 +289,10 @@ async function handleProof(
     proofNote = trimmed.slice(colonIdx + 1).trim() || null;
   }
 
+  if (task.escrowV2Version === 4 && await bookedPotsDepositStatus(task) !== "funded") {
+    return "Payment could not be verified. Check the favour in the app before sending proof.";
+  }
+
   let boundPayee: string | null = null;
   if (boundEscrowOpen(task)) {
     const escrow = await getEscrowV2Record(task.id, task.escrowV2Address as `0x${string}`).catch(() => null);
@@ -303,7 +308,7 @@ async function handleProof(
 
   // Saved only into the claim this command was checked against: the same
   // holder and the same claim id (FAVOUR14 round 1, finding 8).
-  const updated = await submitProof(task.id, proofImageUrl, proofNote, null, task.claimant, undefined, { claimId: task.claimId ?? null, boundPayee });
+  const updated = await submitProof(task.id, proofImageUrl, proofNote, null, task.claimant, undefined, { claimId: task.claimId ?? null, status: task.status, boundPayee });
   if (!updated) {
     return [
       `❌ PROOF SUBMISSION FAILED`,

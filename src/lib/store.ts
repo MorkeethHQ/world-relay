@@ -400,7 +400,7 @@ export async function claimTask(
 
   try {
     return await mutateTask(id, async (task) => {
-      if (task.status !== "open") return false;
+      if (task.status !== "open" || task.hiddenAt) return false;
       if (task.poster === claimant) return false;
       // Reject if this claimant previously failed verification on this task
       if (await redis.sismember(`failed_claimants:${id}`, claimant)) return false;
@@ -452,6 +452,7 @@ function endClaim(task: Task): void {
 // lib/claim-epoch.ts.
 function canPayClaimant(task: Task, claimant: string, boundPayee: string | null | undefined): boolean {
   if (task.rewardType === "usdc-v2" && (task.escrowV2RefundTx || task.settlementTx ||
+      (task.escrowV2Version === 4 && task.escrowTxHash && !task.claimant && !!task.claimedAt) ||
       (task.escrowTxHash && !hasEscrowBinding(task)))) return false;
   return !boundEscrowOpen(task) || sameHolder(claimant, boundPayee);
 }
@@ -464,7 +465,7 @@ export async function submitProof(
   submitter?: string | null,
   verificationLevel?: "orb" | "device" | "wallet" | null,
   // claimId: the claim the caller read. The proof is saved only into that claim.
-  opts?: { boundPayee?: string | null; claimId?: string | null },
+  opts?: { boundPayee?: string | null; claimId?: string | null; status?: Task["status"] },
 ): Promise<Task | null> {
   const redis = getRedis();
   // The same lock as claimTask (FAVOUR12 round 2, finding 1). Each writes the
@@ -484,7 +485,9 @@ export async function submitProof(
       // the stored claimant, so a proof saved under their claim paid them for this
       // person's work.
       if (task.status === "claimed" && submitter && !sameHolder(task.claimant, submitter)) return false;
-      if (task.status === "claimed" && opts?.claimId !== undefined && (task.claimId ?? null) !== opts.claimId) return false;
+      if (opts?.status !== undefined && task.status !== opts.status) return false;
+      if (opts?.claimId !== undefined && (task.claimId ?? null) !== opts.claimId) return false;
+      if (task.hiddenAt && !sameHolder(task.claimant, submitter)) return false;
       if (!canPayClaimant(task, submitter ?? "", opts?.boundPayee)) return false;
       if (task.status === "open") {
         // An open task has no claimant yet. Proof may attach only if the submitter
@@ -606,7 +609,7 @@ function keepBoundClaimant(task: Task): void {
 // The helper cannot be replaced: a bound escrow pays only them, or the poster
 // started a FavourPots payment to them for this claim (finding 2).
 function claimLocked(task: Task): boolean {
-  return boundEscrowHeld(task) || paymentStarted(task);
+  return (!!task.claimant && isFundedClaim(task)) || paymentStarted(task);
 }
 // The lock does not expire. A prepared payload can be signed at any later
 // time and the contract pays the wallet in it, so a lock that lapsed would let
@@ -619,13 +622,8 @@ function paymentStarted(task: Task): boolean {
     !task.settlementTx && !task.escrowV2RefundTx;
 }
 
-// A usdc-v2 favour funded on a bound-recipient rail (versions 2 and 3, the same
-// set as isLegacyEscrowVersion in escrow-v2.ts, inlined to keep chain code out of
-// the store), and neither released nor refunded.
-function boundEscrowHeld(task: Task): boolean {
-  return task.rewardType === "usdc-v2" && !!task.escrowTxHash && !!task.escrowV2Address &&
-    (task.escrowV2Version === 2 || task.escrowV2Version === 3) &&
-    !task.settlementTx && !task.escrowV2RefundTx && !!task.claimant;
+function isFundedClaim(task: Task): boolean {
+  return (!!task.escrowTxHash || task.onChainId != null) && !task.settlementTx && !task.escrowV2RefundTx;
 }
 
 // Settlement state helpers. A funded "pass" is marked settlement-pending until

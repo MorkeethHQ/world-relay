@@ -5,7 +5,9 @@ import { broadcastEvent } from "@/lib/sse";
 import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { postSettlementConfirmation } from "@/lib/xmtp";
-import { claimTag } from "@/lib/claim-epoch";
+import { reconcileBoundRelease } from "@/app/api/escrow-v2/reconcile-release";
+import { isV4Task, reconcileV4Release } from "@/app/api/escrow-v2/v4";
+import { claimTag, hasEscrowBinding } from "@/lib/claim-epoch";
 import { retryPendingUnlocks } from "@/lib/campaign-unlock";
 
 // Reconciles funded "pass" tasks whose payout never confirmed on-chain.
@@ -20,7 +22,7 @@ import { retryPendingUnlocks } from "@/lib/campaign-unlock";
 // manually with the same secret for on-demand reconciliation.
 export async function GET(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
-  if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -79,6 +81,25 @@ export async function GET(req: NextRequest) {
       bountyUsdc: task.bountyUsdc,
       status: "completed",
     });
+  }
+
+  // These rails reconcile already-confirmed chain state. This never initiates a payout.
+  const newer = tasks.filter((task) => task.rewardType === "usdc-v2" && !!task.escrowTxHash &&
+    hasEscrowBinding(task) && !task.settlementTx && !task.escrowV2RefundTx && !!task.paymentClaim);
+  if (newer.length) {
+    // Rotate the scan so older escrows are not starved by newer pending rows.
+    const count = Math.min(newer.length, 6);
+    const start = (Math.floor(Date.now() / 3_600_000) * count) % newer.length;
+    for (let i = 0; i < count; i++) {
+      const task = newer[(start + i) % newer.length];
+      try {
+        const response = await (isV4Task(task) ? reconcileV4Release(task) : reconcileBoundRelease(task));
+        (response.ok ? settled : stillPending).push(task.id);
+      } catch (error) {
+        console.error("[Reconcile] escrow receipt check failed:", task.id, error);
+        stillPending.push(task.id);
+      }
+    }
   }
 
   // Campaign unlocks whose payout broadcast was lost, reverted, or never sent.

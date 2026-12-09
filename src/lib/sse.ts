@@ -1,6 +1,8 @@
 import { getRedis } from "./redis";
 import { getTask } from "./store";
-import { isHiddenTask } from "./task-visibility";
+import { isPublicTask } from "./task-serializer";
+import { hasPrivateProof } from "./task-visibility";
+import { scrubAddresses } from "./public-id";
 
 export type SSEEventType =
   | "task:created"
@@ -55,13 +57,15 @@ function sendToLocalClients(message: string): void {
   }
 }
 
-async function isGuestVisible(taskId: string): Promise<boolean> {
+async function guestTask(taskId: string) {
   const task = await getTask(taskId).catch(() => undefined);
-  return !!task && !isHiddenTask(task);
+  return task && isPublicTask(task) ? task : undefined;
 }
 
 export async function broadcastEvent(type: SSEEventType, data: SSEEventPayload): Promise<void> {
-  if (!(await isGuestVisible(data.taskId))) return;
+  const task = await guestTask(data.taskId);
+  if (!task || (hasPrivateProof(task) && (type === "task:proof" || type === "task:verified"))) return;
+  data = scrubAddresses(data);
   const message = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 
   // Send to clients connected to this instance
@@ -88,10 +92,12 @@ export async function getRecentEvents(since: number): Promise<Array<{ type: SSEE
       if (parsed.ts > since) events.push(parsed);
     }
     const taskIds = [...new Set(events.map((event) => event.data.taskId))];
-    const visible = new Set((await Promise.all(taskIds.map(async (id) => {
-      return await isGuestVisible(id) ? id : null;
-    }))).filter(Boolean));
-    return events.reverse().filter((event) => visible.has(event.data.taskId));
+    const visible = new Map(await Promise.all(taskIds.map(async (id) => [id, await guestTask(id)] as const)));
+    return events.reverse().filter(({ type, data }) => {
+        const task = visible.get(data.taskId);
+        return task && !(hasPrivateProof(task) && (type === "task:proof" || type === "task:verified"));
+      })
+      .map((event) => ({ ...event, data: scrubAddresses(event.data) }));
   } catch {
     return [];
   }
