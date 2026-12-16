@@ -8,6 +8,9 @@ describe("accepted reward receipts in History",()=>{
   const mine=[{points:11,streakBonus:1},{points:12,streakBonus:2},{points:7,streakBonus:2}].map((r,i)=>buildContribution({...r,taskId:`t${i}`,description:"TEST DATA accepted work",proofImageUrl:null,proofNote:null,campaignId:i===2?"first-favour":"draft_fixture",now:Date.UTC(2026,9,25)}));
   const html=renderToStaticMarkup(<HistoryView mine={mine} stats={{}} signedIn={true} error={null} latest={[]}/>).replaceAll("<!-- -->","");
   expect(html).toContain('>30</span> pts');
+  expect(html).toContain('Includes 1 streak point<');
+  expect(html.match(/Includes 2 streak points</g)).toHaveLength(2);
+  expect(html).not.toContain('USDC paid');
   expect(html).not.toContain('>35</span> pts');
   for(const n of [11,12,7])expect(html).toContain(`+${n}</p>`);
   expect(html).toContain('/?campaign=welcome');

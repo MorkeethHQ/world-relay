@@ -9,5 +9,10 @@ export async function GET(req: NextRequest) {
   const address = getAuthedAddress(req, Date.now());
   const headers = { "Cache-Control": "private, no-store" };
   if (!address) return NextResponse.json({ authenticated: false, payouts: [] }, { headers });
-  return NextResponse.json({ authenticated: true, payouts: await listMyPayouts(address) }, { headers });
+  try {
+    const payouts = await listMyPayouts(address);
+    return NextResponse.json({ authenticated: true, payouts }, { headers });
+  } catch {
+    return NextResponse.json({ error: "payouts_unavailable" }, { status: 503, headers });
+  }
 }

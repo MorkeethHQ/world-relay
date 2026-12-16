@@ -16,7 +16,8 @@ const fake = {
   sadd: async () => { writes.push("sadd"); return 1; },
   srem: async () => { writes.push("srem"); return 1; },
 };
-vi.mock("@/lib/redis", () => ({ getRedis: () => fake }));
+let offline = false;
+vi.mock("@/lib/redis", () => ({ getRedis: () => offline ? null : fake }));
 // The running payout wallet. Only its address is read; nothing is signed.
 const running: { sender: string | null } = { sender: null };
 vi.mock("@/lib/escrow", async (importOriginal) => ({
@@ -169,4 +170,23 @@ describe("History shows each payout state in plain words", () => {
       payouts={[{ campaignId: C, campaignName: "x", amountUsdc: 2, status: "waiting", payTx: null }]} />);
     expect(html).not.toContain("Your payouts");
   });
+});
+
+it("reports an unavailable ledger without returning a false empty history or error details", async () => {
+  const mock = vi.spyOn(fake, "get").mockRejectedValueOnce(new Error("internal detail"));
+  try {
+    const response = await get("http://localhost/api/me/payouts", BEN);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ error: "payouts_unavailable" });
+    expect(writes).toEqual([]);
+  } finally { mock.mockRestore(); }
+});
+
+it("returns unavailable when the record store is not configured", async () => {
+  offline = true;
+  try {
+    expect((await get("http://localhost/api/me/payouts", BEN)).status).toBe(503);
+    expect(await (await get("http://localhost/api/me/payouts")).json()).toEqual({authenticated:false, payouts:[]});
+  } finally { offline = false; }
 });

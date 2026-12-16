@@ -140,7 +140,8 @@ function payoutStatus(rec: PayoutRecord | null, old: UnlockState | null, sender:
 
 export async function listMyPayouts(wallet: string): Promise<MyPayout[]> {
   const redis = getRedis();
-  if (!redis || !/^0x[0-9a-f]{40}$/i.test(wallet)) return [];
+  if (!redis) throw new Error("Payout records unavailable");
+  if (!/^0x[0-9a-f]{40}$/i.test(wallet)) return [];
   const sender = getPayoutClients()?.wallet.account.address.toLowerCase() ?? null;
   const out: MyPayout[] = [];
   for (const campaign of getCampaigns()) {
