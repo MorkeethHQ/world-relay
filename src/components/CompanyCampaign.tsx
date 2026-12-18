@@ -7,6 +7,7 @@ import type { CampaignDraft, PieceKind, PublicCompanyCampaign, CampaignResult } 
 import type { Task } from "@/lib/types";
 import { PIECE_LABEL, MAX_PIECES_PER_KIND, MAX_PIECES_TOTAL, MIN_BRIEF_WORDS, briefWords, productUrlOrNull, productNameOrNull, hasProduct, NO_PRODUCT_YET } from "@/lib/campaign-draft-shape";
 import { productHost, campaignEnded } from "@/lib/company-door";
+import { showStriveStarter } from "@/lib/favour-setup";
 
 // THE COMPANY JOURNEY (FAVOUR-COMPANY-JOURNEY-2026-09-21). Oscar's ruling: the
 // first screen shows the vision. A company launches a favour campaign, people do
@@ -252,13 +253,14 @@ export function CampaignDraftForm({ onSaved, onCancel, onReauth, initialBrief, o
         </p>
         <div className="rounded-2xl border border-gray-200 bg-white p-4">
           <p className="text-[14px] font-semibold text-gray-900">Start with a useful question</p>
+          {showStriveStarter(company) && (<>
           <button type="button" onClick={() => {
             setCompany("STRIVE"); setProductName("STRIVE"); setProductUrl("https://agentic-strava.vercel.app");
             setBrief("First-party STRIVE feedback request. Try turning one real coding session into a STRIVE run. Add a photo, check the project breakdown and preview the result. Tell us the first unclear step, what you expected and what happened. Honest criticism is welcome; no positive public review is required. Screenshots are optional: hide private information. Points only, no cash promised.");
             setCounts({ugc:0,article:0,review:5});setPool("0");setReviewWithinHours(48);
           }} className="mt-3 min-h-11 rounded-full border border-gray-900 px-4 text-sm font-semibold">Prepare STRIVE feedback brief</button>
           <p className="mt-2 text-xs leading-5 text-gray-500">Use only if you represent STRIVE. This fills the form; saving still requires your real World App session. It does not verify your company or publish a campaign.</p>
-          <p className="mt-1 text-[13px] leading-relaxed text-gray-500">For another product, use the general starter below and add your company details.</p>
+          </>)}
           <button type="button" onClick={() => {
             setBrief("Try one real task with our product. Tell us the first step that was unclear, what you expected, and what happened. If everything worked, tell us which part was most useful. Include the specific step and your expected and actual result. A screenshot is optional; hide any private information. Honest criticism is welcome.");
             setCounts({ ugc: 0, article: 0, review: 5 }); setPool("0");

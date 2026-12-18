@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_FAVOUR_SETUP, favourSetupTarget, openSetupDraft } from "@/lib/favour-setup";
+import { EMPTY_FAVOUR_SETUP, favourSetupTarget, openSetupDraft, showStriveStarter } from "@/lib/favour-setup";
 
 // 18 Dec 2026 product review: "For teams: plan a campaign" opened setup with
 // "A campaign" checked, so a typed review ask landed on the long campaign form.
@@ -26,5 +26,17 @@ describe("FAVOUR setup picks nothing until the buyer chooses", () => {
 
   it("an entry that names its kind still sets it", () => {
     expect(openSetupDraft({ owner: null, draft: EMPTY_FAVOUR_SETUP }, "u1", "favour").kind).toBe("favour");
+  });
+});
+
+describe("the STRIVE starter is for STRIVE only", () => {
+  it("is hidden for an empty or other company", () => {
+    expect(showStriveStarter("")).toBe(false);
+    expect(showStriveStarter("Tide Clock Ltd")).toBe(false);
+    expect(showStriveStarter("STRIVE Labs")).toBe(false);
+  });
+  it("shows once the company is STRIVE", () => {
+    expect(showStriveStarter("STRIVE")).toBe(true);
+    expect(showStriveStarter("  strive ")).toBe(true);
   });
 });
