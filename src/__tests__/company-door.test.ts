@@ -54,7 +54,8 @@ describe("the first screen leads with doing, not with planning", () => {
   it("the board no longer shows the company vision card inline; For companies opens the generic setup", () => {
     expect(feed).not.toMatch(/<CompanyVisionCard/);
     // Since 52514fd (6 Nov ruling: setup must not require a project) For companies starts the generic setup.
-    expect(feed).toMatch(/onForCompanies=\{\(\) => \{ hapticTap\(\); openSetup\("campaign"\); \}\}/);
+    // Since 18 Dec (Oscar: "pick nothing until chosen") it opens with no kind of ask preselected.
+    expect(feed).toMatch(/onForCompanies=\{\(\) => \{ hapticTap\(\); openSetup\(null\); \}\}/);
     expect(onboarding).toMatch(/forCompanies && <CompanyVisionCard/);
   });
   it("every campaign surface carries the company's trust label", () => {

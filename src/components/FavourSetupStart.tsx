@@ -22,7 +22,7 @@ export function FavourSetupStart({ draft, onChange, onContinue, onCancel }: {
       <span><strong>{choice.title}</strong><small>{choice.detail}</small></span>
     </label>)}</fieldset>
     <label className="favour-setup-ask">What should someone do?<textarea value={draft.ask} onChange={event => onChange({ ...draft, ask: event.target.value })} rows={4} maxLength={500} placeholder="Describe the useful thing you want someone to try, make or find out." /></label>
-    <button type="button" className="project-primary" onClick={onContinue} disabled={!draft.ask.trim()}>Next: details →</button>
+    <button type="button" className="project-primary" onClick={onContinue} disabled={!draft.kind || !draft.ask.trim()}>Next: details →</button>
     <p className="project-muted">This step saves or publishes nothing. The next screen keeps the existing requirements for the kind of ask you choose.</p>
   </section>;
 }

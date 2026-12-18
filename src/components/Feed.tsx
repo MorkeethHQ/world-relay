@@ -3,7 +3,7 @@
 import { Fragment, useState, useEffect, useCallback, useRef, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { FavourSetupStart } from "@/components/FavourSetupStart";
-import { EMPTY_FAVOUR_SETUP, favourSetupTarget, setupDraftForOwner, type FavourSetupDraft, type FavourSetupKind } from "@/lib/favour-setup";
+import { EMPTY_FAVOUR_SETUP, favourSetupTarget, openSetupDraft, setupDraftForOwner, type FavourSetupDraft, type FavourSetupKind } from "@/lib/favour-setup";
 import { ProofMediaPicker } from "@/components/ProofMediaPicker";
 import type { ProofMedia } from "@/lib/proof-media";
 import { proofMediaScope, proofMediaForScope, makeProofPrecheckIdentity, currentProofPrecheck, startProofPrecheck, type ProofPrecheckState } from "@/lib/proof-precheck";
@@ -530,8 +530,8 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
     const draft = setupDraftForOwner(previous, userId);
     return previous.owner === userId && draft.ask === ask ? previous : { owner: userId, draft: { ...draft, ask } };
   }), [userId]);
-  const openSetup = (kind: FavourSetupKind) => {
-    setSetupState(previous => ({ owner: userId, draft: { ...setupDraftForOwner(previous, userId), kind } }));
+  const openSetup = (kind: FavourSetupKind | null) => {
+    setSetupState(previous => ({ owner: userId, draft: openSetupDraft(previous, userId, kind) }));
     setSetupLaunch(null); setView("setup");
   };
   useEffect(() => { if (view === "board") setSetupLaunch(null); }, [view]);
@@ -1229,7 +1229,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
       onCancel={() => { window.history.replaceState(null, "", "/"); setView("board"); }}
       onContinue={() => {
         const target = favourSetupTarget(setupDraft);
-        if (!target) return;
+        if (!target || !setupDraft.kind) return;
         setSetupLaunch({ owner: userId, kind: setupDraft.kind, ask: target.ask });
         if (target.view === "post") { setPostPaid(false); setPostCampaignId(null); setPostQuickTemplate(null); }
         // Setup owns the current page; do not leave an extra plan entry behind on Back.
@@ -1407,7 +1407,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
           onOpenWelcomeStep={(id) => { if (!welcome) return; hapticTap(); window.history.replaceState(null, "", `/?campaign=welcome&step=${encodeURIComponent(id)}`); setWelcomeError(null); setView("welcome"); }}
           onOpenWelcome={() => { if (!welcome) return; hapticTap(); window.history.replaceState(null, "", "/?campaign=welcome"); setWelcomeError(null); setView("welcome"); }}
           onOpenCompany={(id) => { hapticTap(); window.history.replaceState(null, "", `/?campaign=${encodeURIComponent(id)}`); setCompanyCampaignId(id); setView("company"); }}
-          onForCompanies={() => { hapticTap(); openSetup("campaign"); }}
+          onForCompanies={() => { hapticTap(); openSetup(null); }}
           onPostPaid={() => { hapticTap(); if (!userId) { onReauth?.(); return; } setPostQuickTemplate(null); setPostCampaignId(null); setPostPaid(true); setView("post"); }}
           onOpenDemo={() => { hapticTap(); trackFunnelEvent("demo_brand_tapped"); window.history.replaceState(null, "", "/?campaign=token-plan"); setView("demo"); }}
         />
