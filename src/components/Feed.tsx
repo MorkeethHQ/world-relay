@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { Fragment, useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from "react";
 import dynamic from "next/dynamic";
 import { FavourSetupStart } from "@/components/FavourSetupStart";
 import { EMPTY_FAVOUR_SETUP, favourSetupTarget, openSetupDraft, setupDraftForOwner, type FavourSetupDraft, type FavourSetupKind } from "@/lib/favour-setup";
@@ -440,6 +440,10 @@ const RELAY_BOT_ADDRESS = "0x1101158041fd96f21cbcbb0e752a9a2303e6d70e";
 export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId: string | null; verificationLevel?: string | null; onLogout?: () => void; onReauth?: () => void }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [view, setView] = useState<"setup" | "board" | "post" | "proof" | "detail" | "campaign" | "jury" | "launch" | "drafts" | "company" | "companies" | "welcome" | "demo" | "project-reviews">("board");
+  // The views share the window scroll. Setup and the form it opens start at the top.
+  useLayoutEffect(() => {
+    if (view === "setup" || view === "post" || view === "launch" || view === "project-reviews") window.scrollTo(0, 0);
+  }, [view]);
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('companyPlan') === 'repeat') setView('launch');
   }, []);

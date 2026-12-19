@@ -313,8 +313,8 @@ export function CampaignDraftForm({ onSaved, onCancel, onReauth, initialBrief, o
           <div className="flex gap-2">
             {[1, 5, 10].map((r) => (
               <button key={r} type="button" aria-pressed={reward === r} onClick={() => setReward(r)}
-                className={`flex-1 min-h-[44px] rounded-xl text-[14px] tabular-nums ${reward === r ? "bg-gray-900 text-white" : "bg-white border border-gray-200 text-gray-700"}`}>
-                {r} pts
+                className={`flex-1 min-h-[44px] rounded-xl text-[14px] tabular-nums ${reward === r ? "bg-gray-900 text-white" : "bg-gray-100 border border-gray-200 text-gray-700"}`}>
+                {r} {r === 1 ? "pt" : "pts"}
               </button>
             ))}
           </div>
@@ -332,7 +332,7 @@ export function CampaignDraftForm({ onSaved, onCancel, onReauth, initialBrief, o
           <div className="flex gap-2">
             {([["ai", "AI check"], ["ai_and_jury", "AI check, judges on flagged photos"]] as const).map(([k, label]) => (
               <button key={k} type="button" aria-pressed={reviewRule === k} onClick={() => setReviewRule(k)}
-                className={`flex-1 min-h-[44px] rounded-xl text-[13px] ${reviewRule === k ? "bg-gray-900 text-white" : "bg-white border border-gray-200 text-gray-700"}`}>
+                className={`flex-1 min-h-[44px] rounded-xl text-[13px] ${reviewRule === k ? "bg-gray-900 text-white" : "bg-gray-100 border border-gray-200 text-gray-700"}`}>
                 {label}
               </button>
             ))}
