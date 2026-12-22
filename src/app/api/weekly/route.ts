@@ -13,7 +13,7 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   // Phones on one mobile network can share an address, so this is wide.
-  const limit = await rateLimit(`weekly:${getClientIp(req)}`, 60, 3_600_000);
+  const limit = await rateLimit(`weekly:${getClientIp(req)}`, 60, 3_600_000, { oneStep: true });
   if (!limit.ok) return NextResponse.json({ error: "Too many answers from this network. Try again later." }, { status: 429 });
 
   const body = await req.json().catch(() => null);

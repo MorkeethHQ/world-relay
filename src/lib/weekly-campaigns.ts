@@ -199,7 +199,9 @@ export type AnswerOutcome =
   | { state: "not_open" | "invalid" | "unavailable" };
 
 // HSETNX is the whole count: the first answer from a device is kept, and every
-// later one, or two at once, changes nothing.
+// later one, or two at once, changes nothing. The answer and its 90 days are saved
+// in one transaction, so neither can exist without the other. A device that has
+// answered is turned away before it, so a repeat tap does not restart the 90 days.
 export async function answerWeekly(id: unknown, answer: unknown, device: unknown, now: number): Promise<AnswerOutcome> {
   const c = WEEKLY_CAMPAIGNS.find((x) => x.id === id);
   if (!c || !inWeek(c, now, 0) || !(await isApproved(c))) return { state: "not_open" };
@@ -208,12 +210,14 @@ export async function answerWeekly(id: unknown, answer: unknown, device: unknown
   if (!picked || !DEVICE_RE.test(field)) return { state: "invalid" };
   const redis = getRedis();
   if (!redis) return { state: "unavailable" };
+  const key = answersKey(c.id);
   try {
-    const first = await redis.hsetnx(answersKey(c.id), field, picked.id);
-    if (!first) return { state: "already", answer: (await redis.hget<string>(answersKey(c.id), field)) ?? picked.id };
+    const kept = await redis.hget<string>(key, field);
+    if (kept) return { state: "already", answer: kept };
+    const [first] = await redis.multi().hsetnx(key, field, picked.id).expire(key, ANSWERS_TTL_SECONDS).exec<[number, number]>();
+    if (!first) return { state: "already", answer: (await redis.hget<string>(key, field)) ?? picked.id };
+    return { state: "counted", answer: picked.id };
   } catch {
     return { state: "unavailable" };
   }
-  await redis.expire(answersKey(c.id), ANSWERS_TTL_SECONDS).catch(() => {});
-  return { state: "counted", answer: picked.id };
 }

@@ -5,7 +5,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 // A small in-memory store with only the commands this feature uses.
 const store = vi.hoisted(() => ({
-  kv: new Map<string, unknown>(), hashes: new Map<string, Map<string, string>>(), expiry: [] as [string, number][], down: false, missing: false,
+  kv: new Map<string, unknown>(), hashes: new Map<string, Map<string, string>>(), expiry: [] as [string, number][], down: false, missing: false, txFails: false,
 }));
 vi.mock("@/lib/redis", () => {
   const up = () => { if (store.down) throw new Error("store down"); };
@@ -13,16 +13,24 @@ vi.mock("@/lib/redis", () => {
     get: async (k: string) => { up(); return store.kv.get(k) ?? null; },
     set: async (k: string, v: unknown) => { up(); store.kv.set(k, v); return "OK"; },
     del: async (k: string) => { up(); return store.kv.delete(k) ? 1 : 0; },
-    incr: async () => { up(); return 1; },
-    pexpire: async (k: string, ms: number) => { store.expiry.push([k, ms]); return 1; },
-    expire: async (k: string, s: number) => { store.expiry.push([k, s]); return 1; },
-    hsetnx: async (k: string, f: string, v: string) => {
-      up();
-      if (!store.hashes.has(k)) store.hashes.set(k, new Map());
-      const h = store.hashes.get(k)!;
-      if (h.has(f)) return 0;
-      h.set(f, v);
-      return 1;
+    // One transaction: every command applies, or none does. The plain expire and
+    // pexpire are missing on purpose, so a two-step save cannot pass here.
+    multi: () => {
+      const steps: (() => unknown)[] = [];
+      const tx = {
+        set: (k: string, v: number, o: { nx: true; px: number }) => { steps.push(() => { if (store.kv.has(k)) return null; store.kv.set(k, v); store.expiry.push([k, o.px]); return "OK"; }); return tx; },
+        incr: (k: string) => { steps.push(() => { const n = Number(store.kv.get(k) ?? 0) + 1; store.kv.set(k, n); return n; }); return tx; },
+        hsetnx: (k: string, f: string, v: string) => { steps.push(() => {
+          if (!store.hashes.has(k)) store.hashes.set(k, new Map());
+          const h = store.hashes.get(k)!;
+          if (h.has(f)) return 0;
+          h.set(f, v);
+          return 1;
+        }); return tx; },
+        expire: (k: string, s: number) => { steps.push(() => { store.expiry.push([k, s]); return 1; }); return tx; },
+        exec: async () => { up(); if (store.txFails) throw new Error("the second step failed"); return steps.map((s) => s()); },
+      };
+      return tx;
     },
     hget: async (k: string, f: string) => { up(); return store.hashes.get(k)?.get(f) ?? null; },
     hgetall: async (k: string) => { up(); const h = store.hashes.get(k); return h?.size ? Object.fromEntries(h) : null; },
@@ -45,7 +53,7 @@ const tap = (body: unknown) => POST(new Request("http://localhost/api/weekly", {
 const answer = (n: number, a = "right", id = first.id) => tap({ id, answer: a, cid: device(n) });
 
 beforeEach(() => {
-  store.kv.clear(); store.hashes.clear(); store.expiry = []; store.down = false; store.missing = false;
+  store.kv.clear(); store.hashes.clear(); store.expiry = []; store.down = false; store.missing = false; store.txFails = false;
   vi.useFakeTimers({ toFake: ["Date"] });
   at(WEEK1);
 });
@@ -203,10 +211,23 @@ describe("answers", () => {
     expect(store.expiry).toEqual([["rl:weekly:unknown", 3_600_000], [`weekly:answers:${first.id}`, 90 * 86400]]);
     store.expiry = [];
     await answer(1, "wrong");
-    expect(store.expiry.map(([k]) => k)).toEqual(["rl:weekly:unknown"]);
+    expect(store.expiry).toEqual([]); // neither the 90 days nor the hour starts again
+    expect(store.kv.get("rl:weekly:unknown")).toBe(2);
     const page = readFileSync("src/app/privacy/page.tsx", "utf8").replace(/\s+/g, " ");
     expect(page).toContain("We delete the answers 90 days after the last new answer to that campaign.");
     expect(page).toContain("under your network address for one hour.");
+  });
+  it("saves nothing at all when the time limit cannot be saved, and says so", async () => {
+    await approve();
+    store.txFails = true;
+    const res = await answer(1, "right");
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toBe("Your answer was not saved. Try again.");
+    expect(store.hashes.size).toBe(0);
+    expect([...store.kv.keys()].filter((k) => k.startsWith("rl:"))).toEqual([]);
+    expect(store.expiry).toEqual([]);
+    store.txFails = false;
+    expect(await (await answer(1, "right")).json()).toEqual({ counted: true, answer: "right" });
   });
   it("counts one of two taps that arrive together", async () => {
     await approve();
