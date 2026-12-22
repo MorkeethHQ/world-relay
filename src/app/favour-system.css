@@ -45,6 +45,9 @@
 .favour-ui .stories-discovery .discovery-card-copy{padding:26px;gap:16px}
 .favour-ui .stories-discovery .discovery-card-copy h3{font-size:30px;letter-spacing:-.04em}
 .favour-ui .stories-discovery .campaign-builder-link{min-height:48px}
+/* The Monday campaign sits above the stage and brings only its own spacing and link shape. */
+.favour-ui .weekly-campaign{padding:20px 0 0}
+.favour-ui .weekly-campaign .discovery-card-copy .campaign-builder-link{display:flex;align-items:center;justify-content:center;min-height:52px;margin:0;padding:12px 22px;border:1px solid #6b6b67;border-radius:999px;background:transparent;color:var(--favour-ink);font-size:16px;font-weight:600;text-decoration:none}
 .favour-page-hero{position:relative;isolation:isolate;overflow:hidden;border-radius:24px;min-height:320px;width:100%;max-width:1100px;margin:20px auto;background:#242423;color:#fff;border:1px solid var(--favour-border)}
 .favour-page-hero>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2}
 .favour-page-hero-shade{position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.88),rgba(0,0,0,.05));z-index:-1}

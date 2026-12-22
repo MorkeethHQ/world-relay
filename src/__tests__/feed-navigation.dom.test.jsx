@@ -55,6 +55,7 @@ beforeEach(async()=>{
   if(path==='/api/verify-proof'){if(verification.verification?.verdict==='pass')completed.push({taskId:JSON.parse(options.body).taskId,description:'SYNTHETIC completed fixture',points:5,streakBonus:0,at:new Date().toISOString()});return Response.json(verification,{status:verification.requiresCode?403:verification.error?429:200});}
   if(path==='/api/escrow-v2')return Response.json({enabled:false},{status:404});
   if(path==='/api/track')return Response.json({ok:true});
+  if(path==='/api/weekly')return Response.json({current:null,last:null});
   unexpected.push(path);throw Error('Unexpected synthetic request: '+path);
  }));
  host=document.createElement('div');document.body.append(host);root=createRoot(host);

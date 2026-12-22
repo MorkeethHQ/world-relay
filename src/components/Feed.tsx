@@ -69,6 +69,7 @@ import { PENDING_MISSION_KEY } from "@/components/Onboarding";
 import { trackFunnelEvent } from "@/lib/funnel-events";
 import { authorLabel } from "@/lib/authorship";
 import { CampaignStageCards, WelcomeCampaignView, TokenLaunchPreviewView } from "@/components/CampaignFrontDoor";
+import { WeeklyCampaign } from "@/components/WeeklyCampaign";
 import { pickCampaignStage } from "@/lib/campaign-stage";
 import { isWelcomeSourceRow, WELCOME_CAMPAIGN_ID, type WelcomeStepView, type WelcomeView } from "@/lib/welcome-shape";
 import { reviewPathFor } from "@/lib/review-path";
@@ -1399,6 +1400,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
       {tab === "available" && (
         linkedTaskError && <p role="alert" className="mx-6 mt-4 rounded-xl bg-gray-100 px-4 py-3 text-sm text-gray-700">{linkedTaskError}</p>
       )}
+      {tab === "available" && <WeeklyCampaign />}
       {tab === "available" && (
         <CampaignStageCards
           campaigns={campaigns}
