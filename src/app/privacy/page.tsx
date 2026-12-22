@@ -74,10 +74,10 @@ export default function PrivacyPage() {
             </li>
             <li>
               <strong>Your answer to a Monday campaign</strong>, if you give
-              one. You do not need to sign in. We store your answer with a
-              random ID kept in your browser, and not with your wallet address
-              or name. We delete the answers 90 days after the last new answer
-              to that campaign. Other visitors see only the total for each
+              one. You do not need to sign in. We store your answer with the
+              same random ID we use to count visits, kept in your browser, and
+              not with your wallet address or name. We delete the answers 90
+              days after the last new answer to that campaign. Other visitors see only the total for each
               answer. To stop floods, we also keep a count of attempts under
               your network address for one hour.
             </li>
