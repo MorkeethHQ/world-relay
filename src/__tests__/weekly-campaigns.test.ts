@@ -5,7 +5,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 // A small in-memory store with only the commands this feature uses.
 const store = vi.hoisted(() => ({
-  kv: new Map<string, unknown>(), hashes: new Map<string, Map<string, string>>(), down: false, missing: false,
+  kv: new Map<string, unknown>(), hashes: new Map<string, Map<string, string>>(), expiry: [] as [string, number][], down: false, missing: false,
 }));
 vi.mock("@/lib/redis", () => {
   const up = () => { if (store.down) throw new Error("store down"); };
@@ -14,8 +14,8 @@ vi.mock("@/lib/redis", () => {
     set: async (k: string, v: unknown) => { up(); store.kv.set(k, v); return "OK"; },
     del: async (k: string) => { up(); return store.kv.delete(k) ? 1 : 0; },
     incr: async () => { up(); return 1; },
-    pexpire: async () => 1,
-    expire: async () => 1,
+    pexpire: async (k: string, ms: number) => { store.expiry.push([k, ms]); return 1; },
+    expire: async (k: string, s: number) => { store.expiry.push([k, s]); return 1; },
     hsetnx: async (k: string, f: string, v: string) => {
       up();
       if (!store.hashes.has(k)) store.hashes.set(k, new Map());
@@ -45,7 +45,7 @@ const tap = (body: unknown) => POST(new Request("http://localhost/api/weekly", {
 const answer = (n: number, a = "right", id = first.id) => tap({ id, answer: a, cid: device(n) });
 
 beforeEach(() => {
-  store.kv.clear(); store.hashes.clear(); store.down = false; store.missing = false;
+  store.kv.clear(); store.hashes.clear(); store.expiry = []; store.down = false; store.missing = false;
   vi.useFakeTimers({ toFake: ["Date"] });
   at(WEEK1);
 });
@@ -195,6 +195,18 @@ describe("answers", () => {
     expect(await (await tap({ id: first.id, answer: "open", cid: "00000000-0000-4000-8000-000000000001".toUpperCase() })).json()).toEqual({ counted: false, answer: "right" });
     at(WEEK2);
     expect((await view()).last.result.total).toBe(1);
+  });
+  it("stores what the privacy page says: the id and the answer, 90 days, and the address count for one hour", async () => {
+    await approve();
+    await answer(1, "right");
+    expect([...store.hashes].map(([k, h]) => [k, ...h])).toEqual([[`weekly:answers:${first.id}`, [device(1), "right"]]]);
+    expect(store.expiry).toEqual([["rl:weekly:unknown", 3_600_000], [`weekly:answers:${first.id}`, 90 * 86400]]);
+    store.expiry = [];
+    await answer(1, "wrong");
+    expect(store.expiry.map(([k]) => k)).toEqual(["rl:weekly:unknown"]);
+    const page = readFileSync("src/app/privacy/page.tsx", "utf8").replace(/\s+/g, " ");
+    expect(page).toContain("We delete the answers 90 days after the last new answer to that campaign.");
+    expect(page).toContain("under your network address for one hour.");
   });
   it("counts one of two taps that arrive together", async () => {
     await approve();

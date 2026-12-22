@@ -13,6 +13,7 @@ export const metadata = {
 //   - proof image storage ....... src/lib/image-upload.ts (Vercel Blob, public)
 //   - AI verification providers .. src/lib/verify-proof.ts (Anthropic, OpenRouter)
 //   - product analytics ......... src/lib/track.ts, @vercel/analytics in layout.tsx
+//   - Monday campaign answers ... src/lib/weekly-campaigns.ts, src/app/api/weekly/route.ts
 export default function PrivacyPage() {
   return (
     <div className="min-h-screen bg-white max-w-lg mx-auto w-full px-6 py-10">
@@ -29,7 +30,7 @@ export default function PrivacyPage() {
       <FavourPageHero title="Your privacy matters." image="/hero/desk.jpg" /><h1 className="text-[28px] font-bold tracking-tight text-gray-900 mt-6">
         Privacy Policy
       </h1>
-      <p className="text-[13px] text-gray-400 mt-1">Version 1.1 &middot; Last updated 31 July 2026</p>
+      <p className="text-[13px] text-gray-400 mt-1">Version 1.2 &middot; Last updated 22 December 2026</p>
 
       <div className="mt-8 flex flex-col gap-7 text-gray-700">
         <section className="flex flex-col gap-2">
@@ -70,6 +71,15 @@ export default function PrivacyPage() {
             <li>
               <strong>Basic product analytics:</strong> page views and in-app
               events, so we can see which parts of the app work.
+            </li>
+            <li>
+              <strong>Your answer to a Monday campaign</strong>, if you give
+              one. You do not need to sign in. We store your answer with a
+              random ID kept in your browser, and not with your wallet address
+              or name. We delete the answers 90 days after the last new answer
+              to that campaign. Other visitors see only the total for each
+              answer. To stop floods, we also keep a count of attempts under
+              your network address for one hour.
             </li>
           </ul>
         </section>
