@@ -299,7 +299,7 @@ recur silently.
   rungs above the daily mission, in one order, on the board and on the signed-out
   first screen (`CampaignStageCards`):
   1. **Welcome**, the original `first-favour` campaign. Its id, its end date
-     (31 Dec 2026) and its ten task texts are unchanged (`welcome-shape.ts`; a test
+     (30 Jun 2027, moved from 31 Dec 2026) and its ten task texts are unchanged (`welcome-shape.ts`; a test
      compares the texts with `scripts/first-favour.json`).
   2. **A real company campaign**, only the one `pickCampaignToDo` returns. R16 is
      unchanged: checked by hand, a real brief and product, a piece open. When none

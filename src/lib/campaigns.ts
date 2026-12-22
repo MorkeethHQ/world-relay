@@ -130,7 +130,8 @@ export const CAMPAIGNS: Campaign[] = [
       "Show us where you're reading this from",
     ],
     location: "Worldwide",
-    endsAt: "2026-12-31T23:59:59Z",
+    // The live steps end on 5 Jul 2027. Past that the campaign would be open and empty.
+    endsAt: "2027-06-30T23:59:59Z",
     featured: true,
   },
   {

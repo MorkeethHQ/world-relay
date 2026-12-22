@@ -49,7 +49,7 @@ describe("welcome campaign journey, local double", () => {
     let t = await getTask(id);
     say("1 seeded", t, BEN);
     expect(isBoardVisible(t!, BEN, now)).toBe(true);
-    // Which house campaign is featured depends on the date (it ends 31 Dec 2026),
+    // Which house campaign is featured depends on the date (it ends 30 Jun 2027),
     // so this one check is pinned to the night of the walk, not to the wall clock.
     const WALKED_AT = Date.parse("2026-10-04T20:35:44Z");
     expect(getFeaturedCampaign(WALKED_AT)?.id).toBe("first-favour");

@@ -43,7 +43,7 @@ describe("the Welcome content is the original, with its id and dates", () => {
   it("the campaign keeps its id, its end date and its points-only shape", () => {
     const c = getCampaign(WELCOME_CAMPAIGN_ID)!;
     expect(c.id).toBe("first-favour");
-    expect(c.endsAt).toBe("2026-12-31T23:59:59Z");
+    expect(c.endsAt).toBe("2027-06-30T23:59:59Z");
     expect(c.rewardKind).toBe("points");
     expect(c.totalBudget).toBe(0);
     expect(c.unlock).toBeUndefined();
@@ -51,8 +51,16 @@ describe("the Welcome content is the original, with its id and dates", () => {
     expect(welcomeCampaign(NOW)?.id).toBe("first-favour");
   });
 
+  it("it never ends after its own steps do, so it is never open and empty", () => {
+    // A step's end is its posting time plus the hours it was posted with (POST /api/seed).
+    const posted = JSON.parse(readFileSync(join(root, "scripts", "first-favour.json"), "utf8")).tasks as Array<{ deadlineHours: number }>;
+    const firstStepEnd = Date.parse(WELCOME_PROVENANCE.postedOn) + Math.min(...posted.map((t) => t.deadlineHours)) * 3600_000;
+    expect(Date.parse(getCampaign(WELCOME_CAMPAIGN_ID)!.endsAt)).toBeLessThan(firstStepEnd);
+  });
+
   it("it stops being offered at its end date, and is refused outright if it ever carries a cash unlock", () => {
-    expect(welcomeCampaign(Date.parse("2027-01-01T00:00:00Z"))).toBeNull();
+    expect(welcomeCampaign(Date.parse("2027-01-01T00:00:00Z"))?.id).toBe("first-favour");
+    expect(welcomeCampaign(Date.parse("2027-07-01T00:00:00Z"))).toBeNull();
     const c = CAMPAIGNS.find((x) => x.id === WELCOME_CAMPAIGN_ID)!;
     const saved = c.unlock;
     try {
@@ -120,7 +128,7 @@ describe("one person's step state", () => {
 describe("R19, the campaign stage", () => {
   const step = (state: WelcomeStepView["state"], id: string): WelcomeStepView => ({ sourceTaskId: id, description: "d", category: "photo", points: 5, state });
   const view = (states: WelcomeStepView["state"][]): WelcomeView => ({
-    campaign: { id: "first-favour", name: "Your First Favours", tagline: "", description: "", heroImage: "/hero/coffee.jpg", endsAt: "2026-12-31T23:59:59Z", rewardPerTask: 10 },
+    campaign: { id: "first-favour", name: "Your First Favours", tagline: "", description: "", heroImage: "/hero/coffee.jpg", endsAt: "2027-06-30T23:59:59Z", rewardPerTask: 10 },
     provenance: WELCOME_PROVENANCE, authenticated: true, steps: states.map((s, i) => step(s, `s${i}`)), done: states.filter((s) => s === "done").length,
   });
   const company = { campaign: { id: "draft_1", company: "Checked Co" } as PublicCompanyCampaign, openPieces: 2, totalOpen: 2 };
@@ -261,7 +269,7 @@ describe("the proof screen only promises a review that exists for this proof", (
       expect(houseReviewScope(flagged({ campaignId, description: WELCOME_ORIGINAL_STEPS[0], maxCompletions: 1000 }), NOW)).toBeNull();
     }
     // And Welcome itself is refused once it has ended.
-    expect(houseReviewScope(flagged({ campaignId: WELCOME_CAMPAIGN_ID, description: WELCOME_ORIGINAL_STEPS[0], maxCompletions: 1000 }), Date.parse("2027-01-02T00:00:00Z"))).toBeNull();
+    expect(houseReviewScope(flagged({ campaignId: WELCOME_CAMPAIGN_ID, description: WELCOME_ORIGINAL_STEPS[0], maxCompletions: 1000 }), Date.parse("2027-07-02T00:00:00Z"))).toBeNull();
   });
   it.each([
     ["a favour a person posted", { poster: "0x7e57da7a000000000000000000000000000000d1" }],
@@ -332,7 +340,7 @@ describe("the Welcome review gate", () => {
     ["a company piece", { companyCampaignId: "draft_1" }],
   ])("refuses %s", (_n, over) => expect(isWelcomeReviewable(inst(over as Partial<Task>), NOW)).toBe(false));
   it("refuses everything once the campaign has ended", () => {
-    expect(isWelcomeReviewable(inst(), Date.parse("2027-01-02T00:00:00Z"))).toBe(false);
+    expect(isWelcomeReviewable(inst(), Date.parse("2027-07-02T00:00:00Z"))).toBe(false);
   });
   it("the review file has no call that moves money or writes campaign progress", () => {
     const src = readFileSync(join(root, "src", "lib", "house-review.ts"), "utf8").replace(/^\s*\/\/.*$/gm, "");

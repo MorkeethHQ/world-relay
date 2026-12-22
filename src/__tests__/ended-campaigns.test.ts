@@ -102,7 +102,7 @@ describe("R18: the featured house campaign is one that is still running", () => 
   });
 
   it("when every featured campaign has ended there is none", () => {
-    expect(getFeaturedCampaign(Date.parse("2027-01-05T00:00:00Z"))).toBeNull();
+    expect(getFeaturedCampaign(Date.parse("2027-07-05T00:00:00Z"))).toBeNull();
   });
 
   it("isCampaignRunning reads endsAt", () => {
