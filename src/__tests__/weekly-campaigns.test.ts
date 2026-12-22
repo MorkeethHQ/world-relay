@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
@@ -60,6 +61,15 @@ describe("the four campaigns", () => {
       expect(new Set(c.answers.map((a) => a.id)).size).toBe(c.answers.length);
     }
   });
+  it("name the exact picture file, and a campaign without one is allowed", () => {
+    expect(first.picture).toBeDefined();
+    for (const { picture } of WEEKLY_CAMPAIGNS) if (picture) {
+      const file = readFileSync(join("public", picture.src));
+      expect(createHash("sha256").update(file).digest("hex").slice(0, 16)).toBe(picture.sha256);
+      expect(picture.alt.length).toBeGreaterThan(10);
+    }
+    expect(WEEKLY_CAMPAIGNS.some((c) => !c.picture)).toBe(true);
+  });
   it("never reach the browser bundle: only API routes import the list", () => {
     const files = (readdirSync("src", { recursive: true }) as string[]).filter((f) => /\.(ts|tsx)$/.test(f) && !f.includes("__tests__"));
     const users = files.filter((f) => /^import (?!type ).*weekly-campaigns"/m.test(readFileSync(join("src", f), "utf8")));
@@ -89,6 +99,17 @@ describe("approval", () => {
       expect((await answer(1)).status).toBe(404);
     } finally { first.question = kept; }
     expect((await view()).current.id).toBe(first.id);
+  });
+  it("hides a campaign whose picture changed after approval", async () => {
+    await approve();
+    const kept = first.picture;
+    try {
+      for (const other of [undefined, { ...kept!, sha256: "0000000000000000" }, { ...kept!, src: "/hero/desk.jpg" }]) {
+        first.picture = other;
+        expect((await view()).current).toBeNull();
+      }
+    } finally { first.picture = kept; }
+    expect((await view()).current.picture).toEqual({ src: kept!.src, alt: kept!.alt });
   });
   it("hides the card, its answers and its result again after a revoke", async () => {
     await approve();
@@ -194,18 +215,18 @@ describe("answers", () => {
     const res = await answer(1);
     expect(Object.keys(await res.json()).sort()).toEqual(["answer", "counted"]);
     expect(await view()).toMatchObject({ last: null });
-    expect(JSON.stringify(await view())).not.toMatch(/count|total/);
+    expect(JSON.stringify(await view())).not.toMatch(/"(count|total)":/);
   });
 });
 
 describe("what everyone said last week", () => {
-  it("shows the real counts and no device id", async () => {
+  it("shows the real counts, the most chosen first, and no device id", async () => {
     await approve();
     await answer(1, "right"); await answer(2, "wrong"); await answer(3, "wrong");
     at(WEEK2);
     const v = await view();
     expect(v.last.result).toEqual({ state: "counted", total: 3, answers: [
-      { label: "Predictions that came true", count: 1 }, { label: "Predictions that were wrong", count: 2 },
+      { label: "Predictions that were wrong", count: 2 }, { label: "Predictions that came true", count: 1 },
       { label: "Predictions still open", count: 0 }, { label: "It did not work for me", count: 0 },
     ] });
     expect(JSON.stringify(v)).not.toContain("00000000-");

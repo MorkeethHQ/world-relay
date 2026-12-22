@@ -45,9 +45,37 @@
 .favour-ui .stories-discovery .discovery-card-copy{padding:26px;gap:16px}
 .favour-ui .stories-discovery .discovery-card-copy h3{font-size:30px;letter-spacing:-.04em}
 .favour-ui .stories-discovery .campaign-builder-link{min-height:48px}
-/* The Monday campaign sits above the stage and brings only its own spacing and link shape. */
-.favour-ui .weekly-campaign{padding:20px 0 0}
-.favour-ui .weekly-campaign .discovery-card-copy .campaign-builder-link{display:flex;align-items:center;justify-content:center;min-height:52px;margin:0;padding:12px 22px;border:1px solid #6b6b67;border-radius:999px;background:transparent;color:var(--favour-ink);font-size:16px;font-weight:600;text-decoration:none}
+/* THE MONDAY CAMPAIGN. Same edges, corners and buttons as the campaign below it.
+   One white button, the project itself. The answers are outlined rows. */
+.favour-ui .weekly-campaign{padding:24px 0}
+.favour-ui .weekly-campaign>.discovery-grid{grid-template-columns:minmax(0,1fr);margin:0}
+.favour-ui .weekly-campaign .discovery-card-copy{gap:28px;padding:32px}
+.favour-ui .weekly-campaign .discovery-card-copy>div{min-width:0}
+.favour-ui .weekly-campaign .discovery-card-copy h3{margin-top:14px}
+.favour-ui .weekly-campaign .discovery-card-copy p:not(.campaign-kicker){margin-top:12px;font-size:15px;line-height:1.5}
+.favour-ui .weekly-campaign .discovery-card-copy p.weekly-question{margin:0 0 14px;color:var(--favour-ink);font-size:18px;font-weight:600;line-height:1.35}
+.favour-ui .weekly-campaign .weekly-open{display:flex;align-items:center;justify-content:center;min-height:52px;margin-top:20px;padding:12px 22px;border:1px solid #f5f5f0;border-radius:999px;background:#f5f5f0;color:#141413;font-size:16px;font-weight:700;text-decoration:none}
+.favour-ui .weekly-campaign .discovery-card-copy .weekly-answer{min-height:50px;margin:0 0 8px;padding:12px 20px;border:1px solid #6b6b67;border-radius:999px;background:transparent;color:var(--favour-ink);font-size:15px;font-weight:500}
+.favour-ui .weekly-campaign .discovery-card-copy .weekly-failed{width:auto;min-height:44px;margin:0;padding:0 20px;border:0;background:transparent;color:#bbb;font-size:14px;font-weight:500;text-decoration:underline;text-underline-offset:4px}
+.weekly-result{display:grid;gap:16px;margin:0;padding:0;list-style:none}
+.weekly-result li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 16px;color:#bbb;font-size:15px;line-height:1.35}
+.weekly-result strong{font-weight:600;font-variant-numeric:tabular-nums}
+.weekly-result i{grid-column:1/-1;height:4px;border-radius:999px;background:#343434;overflow:hidden}
+.weekly-result b{display:block;height:100%;border-radius:999px;background:#8a8a86}
+.weekly-result [data-most=true]{color:#fff}
+.weekly-result [data-most=true] b{background:#fff}
+@media(hover:hover){.favour-ui .weekly-campaign .discovery-card-copy .weekly-answer:hover{background:#333331}}
+@media(min-width:701px){
+ .favour-ui .weekly-campaign .weekly-pictured{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+ .favour-ui .weekly-campaign .weekly-pictured>img{height:0;min-height:100%;object-position:left top}
+ .favour-ui .weekly-campaign .weekly-split .discovery-card-copy{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:48px}
+}
+@media(max-width:700px){
+ .favour-ui .weekly-campaign{padding:16px 0 0}
+ .favour-ui .weekly-campaign>.discovery-grid{gap:16px;margin:0 16px}
+ .favour-ui .weekly-campaign .discovery-card-copy{gap:24px;padding:24px}
+ .favour-ui .weekly-campaign .discovery-card>img{object-position:left top}
+}
 .favour-page-hero{position:relative;isolation:isolate;overflow:hidden;border-radius:24px;min-height:320px;width:100%;max-width:1100px;margin:20px auto;background:#242423;color:#fff;border:1px solid var(--favour-border)}
 .favour-page-hero>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2}
 .favour-page-hero-shade{position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.88),rgba(0,0,0,.05));z-index:-1}

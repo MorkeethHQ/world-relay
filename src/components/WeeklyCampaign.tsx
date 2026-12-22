@@ -24,8 +24,12 @@ const givenKey = (id: string) => `favour_weekly_${id}`;
 function LastWeek({ result }: { result: WeeklyResult }) {
   if (result.state === "unavailable") return <p>The result could not load. Try again later.</p>;
   if (result.state === "empty") return <p>Nobody answered last week.</p>;
+  const most = Math.max(...result.answers.map((a) => a.count));
   return <>
-    <ul>{result.answers.map((a) => <li key={a.label}>{a.label}: {a.count} of {result.total}</li>)}</ul>
+    <ul className="weekly-result">{result.answers.map((a) => <li key={a.label} data-most={a.count === most}>
+      <span>{a.label}</span><strong>{a.count}</strong>
+      <i aria-hidden><b style={{ width: `${(a.count / result.total) * 100}%` }} /></i>
+    </li>)}</ul>
     <p>{result.total === 1 ? "1 answer" : `${result.total} answers`}. One per device.</p>
   </>;
 }
@@ -75,25 +79,35 @@ export function WeeklyCampaign() {
   return (
     <section aria-label="This Monday" className="campaign-stage campaign-discovery stories-discovery weekly-campaign">
       <div className="discovery-grid">
-        {last && <article className="discovery-card"><div className="discovery-card-copy">
-          <p className="campaign-kicker">Last week · {last.project}</p>
-          <h3>{last.question}</h3>
-          <LastWeek result={last.result} />
+        {last && <article className="discovery-card weekly-split"><div className="discovery-card-copy">
+          <div>
+            <p className="campaign-kicker">Last week · {last.project}</p>
+            <h3>{last.question}</h3>
+          </div>
+          <div><LastWeek result={last.result} /></div>
         </div></article>}
-        {current && <article className="discovery-card"><div className="discovery-card-copy">
-          <p className="campaign-kicker">New this Monday · {current.project}</p>
-          <h3>{current.title}</h3>
-          <p>{current.action}</p>
-          <a className="campaign-builder-link" href={current.link} target="_blank" rel="noopener noreferrer">Open {current.project}</a>
-          <p><strong>{current.question}</strong></p>
-          {given
-            ? <p role="status">Your answer: {current.answers.find((a) => a.id === given)?.label ?? "saved"}. See what everyone said next Monday.</p>
-            : <>
-              {current.answers.map((a) => <button key={a.id} type="button" disabled={sending} onClick={() => answer(current.id, a.id)}>{a.label}</button>)}
-              <p>One tap. No sign-in. See what everyone said next Monday.</p>
-            </>}
-          {error && <p role="alert">{error}</p>}
-        </div></article>}
+        {current && <article className={`discovery-card ${current.picture ? "weekly-pictured" : "weekly-split"}`}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {current.picture && <img src={current.picture.src} alt={current.picture.alt} />}
+          <div className="discovery-card-copy">
+            <div>
+              <p className="campaign-kicker">New this Monday · {current.project}</p>
+              <h3>{current.title}</h3>
+              <p>{current.action}</p>
+              <a className="weekly-open" href={current.link} target="_blank" rel="noopener noreferrer">Open {current.project}</a>
+            </div>
+            <div>
+              <p className="weekly-question">{current.question}</p>
+              {given
+                ? <p role="status">Your answer: {current.answers.find((a) => a.id === given)?.label ?? "saved"}. See what everyone said next Monday.</p>
+                : <>
+                  {current.answers.map((a) => <button key={a.id} type="button" className={a.id === "failed" ? "weekly-failed" : "weekly-answer"} disabled={sending} onClick={() => answer(current.id, a.id)}>{a.label}</button>)}
+                  <p>One tap. No sign-in. See what everyone said next Monday.</p>
+                </>}
+              {error && <p role="alert">{error}</p>}
+            </div>
+          </div>
+        </article>}
       </div>
     </section>
   );

@@ -27,12 +27,15 @@ export type WeeklyCampaign = {
   title: string;
   action: string;
   link: string;
+  // A real picture of the project, from public/. sha256 is the start of the file's
+  // own hash, so another picture under the same name also needs a new approval.
+  picture?: { src: string; alt: string; sha256: string };
   question: string;
   answers: WeeklyAnswer[];
   // What Oscar does with the result. Never sent to a visitor.
   use: string;
 };
-export type PublicWeekly = Omit<WeeklyCampaign, "use" | "monday">;
+export type PublicWeekly = Omit<WeeklyCampaign, "use" | "monday" | "picture"> & { picture: { src: string; alt: string } | null };
 export type WeeklyResult =
   | { state: "unavailable" }
   | { state: "empty" }
@@ -52,6 +55,7 @@ export const WEEKLY_CAMPAIGNS: WeeklyCampaign[] = [
     title: "Did the podcast call it right?",
     action: "Open the scorecard. Pick one prediction and see what really happened.",
     link: "https://waveradio-five.vercel.app/#/calls",
+    picture: { src: "/weekly/2026-12-28-wave-radio.jpg", alt: "The Wave Radio scorecard. Bars count predictions that were right, wrong and unresolved.", sha256: "db2412f0ff217df4" },
     question: "What should the scorecard show first?",
     answers: [
       { id: "right", label: "Predictions that came true" },
@@ -132,7 +136,7 @@ function inWeek(c: WeeklyCampaign, now: number, weeksAfter: 0 | 1): boolean {
 
 // The "v1:" prefix also keeps the REST client from reading an all-digit digest as a number.
 export function weeklyDigest(c: WeeklyCampaign): string {
-  const shown = [c.id, c.monday, c.project, c.title, c.action, c.link, c.question, c.answers.map((a) => [a.id, a.label])];
+  const shown = [c.id, c.monday, c.project, c.title, c.action, c.link, c.question, c.answers.map((a) => [a.id, a.label]), c.picture ? [c.picture.src, c.picture.alt, c.picture.sha256] : null];
   return `v1:${createHash("sha256").update(JSON.stringify(shown)).digest("hex").slice(0, 16)}`;
 }
 
@@ -167,7 +171,7 @@ export async function readResult(c: WeeklyCampaign): Promise<WeeklyResult> {
   if (!redis) return { state: "unavailable" };
   try {
     const given = Object.values((await redis.hgetall<Record<string, string>>(answersKey(c.id))) ?? {});
-    const answers = c.answers.map((a) => ({ label: a.label, count: given.filter((g) => g === a.id).length }));
+    const answers = c.answers.map((a) => ({ label: a.label, count: given.filter((g) => g === a.id).length })).sort((a, b) => b.count - a.count);
     const total = answers.reduce((n, a) => n + a.count, 0);
     return total === 0 ? { state: "empty" } : { state: "counted", total, answers };
   } catch {
@@ -184,7 +188,7 @@ export async function weeklyView(now: number): Promise<WeeklyView> {
   return {
     current: current && {
       id: current.id, project: current.project, title: current.title, action: current.action,
-      link: current.link, question: current.question, answers: current.answers,
+      link: current.link, picture: current.picture ? { src: current.picture.src, alt: current.picture.alt } : null, question: current.question, answers: current.answers,
     },
     last: last && { project: last.project, question: last.question, result: await readResult(last) },
   };
