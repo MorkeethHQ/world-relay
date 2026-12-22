@@ -128,6 +128,19 @@ describe("approval", () => {
   });
 });
 
+it("keeps every result readable for the admin after the public week, with no device id", async () => {
+  await approve();
+  await answer(1, "wrong");
+  at("2027-02-01T12:00:00Z");
+  expect(await view()).toEqual({ current: null, last: null });
+  vi.stubEnv("ADMIN_SECRET", "test-secret");
+  const res = await ADMIN_GET(new Request("http://localhost/api/admin/weekly", { headers: { authorization: "Bearer test-secret" } }) as any);
+  const body = await res.json();
+  expect(body.campaigns[0].result).toMatchObject({ state: "counted", total: 1 });
+  expect(body.campaigns[1].result).toEqual({ state: "empty" });
+  expect(JSON.stringify(body)).not.toContain("00000000-");
+});
+
 describe("Monday in Paris", () => {
   it("opens at 00:00 Paris and not one second before", async () => {
     await approve();

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { WEEKLY_CAMPAIGNS, isApproved, setApproval, weeklyDigest } from "@/lib/weekly-campaigns";
+import { WEEKLY_CAMPAIGNS, isApproved, readResult, setApproval, weeklyDigest } from "@/lib/weekly-campaigns";
 
 // Oscar's approval, one Monday campaign at a time.
-// GET lists each campaign with its digest and whether it is approved.
+// GET lists each campaign with its digest and whether it is approved,
+// and its counts. Visitors see a result for one week only; this keeps it readable.
 // POST {id, digest} approves exactly that text. POST {id, revoke: true} hides it.
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,7 @@ function refused(req: NextRequest): NextResponse | null {
 export async function GET(req: NextRequest) {
   const no = refused(req);
   if (no) return no;
-  const campaigns = await Promise.all(WEEKLY_CAMPAIGNS.map(async (c) => ({ ...c, digest: weeklyDigest(c), approved: await isApproved(c) })));
+  const campaigns = await Promise.all(WEEKLY_CAMPAIGNS.map(async (c) => ({ ...c, digest: weeklyDigest(c), approved: await isApproved(c), result: await readResult(c) })));
   return NextResponse.json({ campaigns });
 }
 

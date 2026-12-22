@@ -16,7 +16,8 @@ import { getRedis } from "./redis";
 //   2. Its Monday has started in Paris. It closes at the next Monday.
 //
 // Answers are one hash per campaign, device id to answer id. The device id is the
-// random one PageTracker already sends. No wallet, address or user agent is stored.
+// random one PageTracker already sends. No wallet or user agent is stored. The route's
+// rate limit keeps a count per network address for one hour, as other routes do.
 
 export type WeeklyAnswer = { id: string; label: string };
 export type WeeklyCampaign = {
@@ -69,12 +70,12 @@ export const WEEKLY_CAMPAIGNS: WeeklyCampaign[] = [
     link: "https://skillwire.net/hot",
     question: "What would make you try a skill?",
     answers: [
-      { id: "used", label: "Many people use it" },
+      { id: "used", label: "Many real projects use it" },
       { id: "tested", label: "A test shows it helps" },
       { id: "example", label: "I can see an example first" },
       FAILED,
     ],
-    use: "The answer with the most taps becomes the first thing shown on each row. Today the list is ranked by installs.",
+    use: "The answer with the most taps becomes the first thing shown on each row. The ranking is changing in December, so read the page again before approving this one.",
   },
   {
     id: "2027-01-11-tokens",
@@ -96,17 +97,17 @@ export const WEEKLY_CAMPAIGNS: WeeklyCampaign[] = [
     id: "2027-01-18-taste-city",
     monday: "2027-01-18",
     project: "Taste City",
-    title: "Who would love this gift?",
-    action: "Open the sample village. Give the gift to the person who would love it.",
-    link: "https://taste-city.vercel.app/?demo=1",
-    question: "What should Taste City open with?",
+    title: "Can three artists plan your evening?",
+    action: "Open the sample. Tap Find what I'll love, then find places. The places are invented.",
+    link: "https://taste-city.vercel.app/?demo=1&setup=1",
+    question: "What should it ask you first?",
     answers: [
-      { id: "gifts", label: "Guess who gets the gift" },
-      { id: "places", label: "Find places I would like" },
-      { id: "friend", label: "Match my taste with a friend" },
+      { id: "artists", label: "Which artists I love" },
+      { id: "where", label: "Where I am" },
+      { id: "plan", label: "What I want to do" },
       FAILED,
     ],
-    use: "The answer with the most taps becomes the first screen. All three parts exist today, and the page opens on places.",
+    use: "The answer with the most taps becomes the first question on the page. Today it asks for an address first.",
   },
 ];
 
