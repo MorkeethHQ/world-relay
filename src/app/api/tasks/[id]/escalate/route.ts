@@ -105,6 +105,7 @@ export async function POST(
     if (!addressMatches(actor, task.claimant) && !addressMatches(actor, task.poster)) {
       return NextResponse.json({ error: "Only the two people on this favour can settle it" }, { status: 403 });
     }
+    if (!await serverPayoutsOpen()) return NextResponse.json({ paused: true, message: pausedText });
     const result = await settleTaskAssertion(id);
     if (!result) {
       return NextResponse.json({ error: "Failed to settle — assertion not ready" }, { status: 400 });

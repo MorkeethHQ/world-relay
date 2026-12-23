@@ -438,6 +438,28 @@ describe.skipIf(!HAS_REDIS)("the server payout pause", () => {
     expect(txs.length).toBe(1);
   });
 
+  it("S6b settling a bond waits for the pause too, and a failed settle is not reported as settled", async () => {
+    vi.resetModules();
+    const { settleTaskAssertion } = await import("@/lib/uma-oracle");
+    const saved = JSON.stringify({ assertionId: "0x" + "1".repeat(64), taskId: TASK, status: "asserted" });
+    await db.raw("SET", `uma:${TASK}`, saved);
+    await close();
+    expect(await settleTaskAssertion(TASK)).toBeNull();
+    await db.raw("DEL", "payouts:server");
+    expect(await settleTaskAssertion(TASK)).toBeNull();
+    expect(txs.length).toBe(0);
+    await open();
+    const [wait, read] = [chain.waitForTransactionReceipt, chain.readContract];
+    chain.readContract = (async () => ({ settlementResolution: true })) as never;
+    try {
+      chain.waitForTransactionReceipt = (async () => ({ status: "reverted" })) as never;
+      expect(await settleTaskAssertion(TASK)).toBeNull();
+      expect(await db.raw("GET", `uma:${TASK}`)).toBe(saved);
+      chain.waitForTransactionReceipt = wait;
+      expect(await settleTaskAssertion(TASK)).toMatchObject({ resolution: true });
+    } finally { chain.waitForTransactionReceipt = wait; chain.readContract = read; }
+  });
+
   it("S7 a bet result waits, keeps the first result, and resolves once", async () => {
     vi.resetModules();
     vi.stubEnv("NEXT_PUBLIC_DON_ADDRESS", "0x" + "78".repeat(20));

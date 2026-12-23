@@ -3,6 +3,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { worldchain } from "viem/chains";
 import { getRedis } from "./redis";
 import { NEEDS_PERSON_SET, reserveOneSend } from "./needs-person";
+import { serverPayoutsOpen } from "./server-payouts";
 
 const RPC_URL = "https://worldchain-mainnet.g.alchemy.com/public";
 
@@ -235,6 +236,9 @@ export async function settleTaskAssertion(
     if (!raw) return null;
     const state: UmaDisputeState = typeof raw === "string" ? JSON.parse(raw) : (raw as UmaDisputeState);
 
+    // Settling hands the bond to the winner, so the pause holds it too.
+    if (!await serverPayoutsOpen()) return null;
+
     const pub = getPublicClient();
     const hash = await wallet.client.writeContract({
       address: UMA_ORACLE_ADDRESS,
@@ -243,7 +247,8 @@ export async function settleTaskAssertion(
       args: [state.assertionId as Hex],
     });
 
-    await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") return null;
 
     // Read the resolved assertion
     const assertion = await pub.readContract({

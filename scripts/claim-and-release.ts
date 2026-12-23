@@ -3,6 +3,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { worldchain } from "viem/chains";
 import { config } from "dotenv";
 import { resolve } from "path";
+import { stoppedByPause } from "./payout-pause";
 
 config({ path: resolve(__dirname, "../.env.local") });
 
@@ -33,6 +34,7 @@ const ERC20_ABI = [
 ] as const;
 
 async function main() {
+  if (await stoppedByPause()) return; // before any key is read
   const key = process.env.XMTP_WALLET_KEY;
   if (!key) { console.error("No XMTP_WALLET_KEY"); process.exit(1); }
 
@@ -76,6 +78,7 @@ async function main() {
   const balanceBefore = await pub.readContract({ address: USDC_ADDRESS, abi: ERC20_ABI, functionName: "balanceOf", args: [OSCAR_WORLD_APP] });
 
   for (const t of claimedByOscar) {
+    if (await stoppedByPause()) break;
     console.log(`Releasing #${t.id} ($${formatUnits(t.bounty, 6)}) — "${t.desc}"...`);
     try {
       const tx = await posterWallet.writeContract({
@@ -95,4 +98,4 @@ async function main() {
   console.log(`\nWorld App USDC balance: $${formatUnits(balanceBefore, 6)} → $${formatUnits(balanceAfter, 6)}`);
 }
 
-main().catch(console.error);
+main().catch((err) => { console.error(`Stopped: ${err instanceof Error ? err.name : "error"}.`); process.exitCode = 1; });

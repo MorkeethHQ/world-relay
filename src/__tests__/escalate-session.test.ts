@@ -55,6 +55,8 @@ it("spends nothing while payouts are paused and answers in plain words", async (
   try {
     expect(await call("assert", HELPER, HELPER)).toBe(200);
     expect(await call("dispute", POSTER, POSTER)).toBe(200);
+    expect(await call("settle", HELPER, HELPER)).toBe(200);
+    expect(await call("settle", POSTER, POSTER)).toBe(200);
     expect(sent()).toBe(0);
   } finally { pause.open = true; }
 });
