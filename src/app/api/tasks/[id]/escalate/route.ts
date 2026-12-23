@@ -3,6 +3,7 @@ import { getTask } from "@/lib/store";
 import { assertTaskCompletion, disputeTaskAssertion, settleTaskAssertion, getUmaDisputeState, isUmaEnabled } from "@/lib/uma-oracle";
 import { broadcastEvent } from "@/lib/sse";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { addressMatches, getAuthedAddress } from "@/lib/session";
 
 export async function GET(
   req: NextRequest,
@@ -32,11 +33,17 @@ export async function POST(
     return NextResponse.json({ error: "UMA Oracle not configured" }, { status: 503 });
   }
 
-  const body = await req.json();
-  const { action, address } = body;
+  const body = await req.json().catch(() => null);
+  const action = body?.action;
+  if (!action) {
+    return NextResponse.json({ error: "Missing action" }, { status: 400 });
+  }
 
-  if (!action || !address) {
-    return NextResponse.json({ error: "Missing action or address" }, { status: 400 });
+  // The server pays the bond, so the person is whoever the session says. An
+  // address in the body proves nothing and is not read.
+  const actor = getAuthedAddress(req, Date.now());
+  if (!actor) {
+    return NextResponse.json({ error: "Re-open FAVOUR to sign in again, then this will go through.", code: "reauth_required" }, { status: 401 });
   }
 
   const task = await getTask(id);
@@ -45,14 +52,14 @@ export async function POST(
   }
 
   if (action === "assert") {
+    if (!addressMatches(actor, task.claimant)) {
+      return NextResponse.json({ error: "Only the runner can assert completion" }, { status: 403 });
+    }
     if (task.verificationResult?.verdict !== "flag") {
       return NextResponse.json({ error: "Can only escalate flagged tasks" }, { status: 400 });
     }
-    if (address !== task.claimant) {
-      return NextResponse.json({ error: "Only the runner can assert completion" }, { status: 403 });
-    }
 
-    const result = await assertTaskCompletion(id, task.description, address);
+    const result = await assertTaskCompletion(id, task.description, actor);
     if (!result) {
       return NextResponse.json({ error: "Failed to submit assertion" }, { status: 500 });
     }
@@ -73,11 +80,11 @@ export async function POST(
   }
 
   if (action === "dispute") {
-    if (address !== task.poster) {
+    if (!addressMatches(actor, task.poster)) {
       return NextResponse.json({ error: "Only the poster can dispute" }, { status: 403 });
     }
 
-    const result = await disputeTaskAssertion(id, address);
+    const result = await disputeTaskAssertion(id, actor);
     if (!result) {
       return NextResponse.json({ error: "Failed to dispute — no active assertion or already disputed" }, { status: 400 });
     }
@@ -89,6 +96,9 @@ export async function POST(
   }
 
   if (action === "settle") {
+    if (!addressMatches(actor, task.claimant) && !addressMatches(actor, task.poster)) {
+      return NextResponse.json({ error: "Only the two people on this favour can settle it" }, { status: 403 });
+    }
     const result = await settleTaskAssertion(id);
     if (!result) {
       return NextResponse.json({ error: "Failed to settle — assertion not ready" }, { status: 400 });

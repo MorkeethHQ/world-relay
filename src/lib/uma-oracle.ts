@@ -191,6 +191,8 @@ export async function disputeTaskAssertion(
     const state: UmaDisputeState = typeof raw === "string" ? JSON.parse(raw) : (raw as UmaDisputeState);
 
     if (state.status !== "asserted") return null;
+    // The server pays this bond too, so it also gets one send per favour.
+    if (!await reserveOneSend(redis, `uma:attempt:dispute:${taskId}`, `bond-dispute:${taskId}`)) return null;
 
     const pub = getPublicClient();
     const hash = await wallet.client.writeContract({
@@ -203,11 +205,13 @@ export async function disputeTaskAssertion(
       ],
     });
 
-    await pub.waitForTransactionReceipt({ hash });
+    const receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") return null;
 
     state.status = "disputed";
     state.disputer = disputerAddress;
     await redis.set(`uma:${taskId}`, JSON.stringify(state));
+    await redis.srem(NEEDS_PERSON_SET, `bond-dispute:${taskId}`);
 
     return { txHash: hash };
   } catch (err) {

@@ -1377,11 +1377,12 @@ function DisputeActions({ task, viewer, onAction }: { task: Task; viewer: string
     setActing("uma");
     setResult(null);
     try {
-      const res = await fetch(`/api/tasks/${task.id}/escalate`, {
+      // The server reads the helper from the session, so an expired one signs in once.
+      const res = await sendWithReauth(() => fetch(`/api/tasks/${task.id}/escalate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "assert", address: task.claimant }),
-      });
+        body: JSON.stringify({ action: "assert" }),
+      }), viewer);
       if (res.ok) {
         const data = await res.json();
         setResult({ type: "success", message: `Escalated to UMA Oracle. Challenge window: ${data.challengeWindow}` });
@@ -1503,7 +1504,7 @@ function DisputeActions({ task, viewer, onAction }: { task: Task; viewer: string
         </Button>
 
         {/* UMA Escalation */}
-        {umaState?.umaEnabled && !umaState.dispute && (
+        {umaState?.umaEnabled && !umaState.dispute && !!viewer && viewer.toLowerCase() === task.claimant?.toLowerCase() && (
           <Button
             variant="tertiary"
             fullWidth
