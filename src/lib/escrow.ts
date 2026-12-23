@@ -513,9 +513,9 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
   // The forwardTx guard in forwardPayout remains the second line of defence if
   // this lock ever lapses (px) mid-settlement.
   const redis = getRedis();
-  const lockKey = `settle:lock:${onChainId}`;
+  const lockKey = `settle:lock:${onChainId}`, run = `run:${crypto.randomUUID()}`;
   if (!redis) return null;
-  const got = await redis.set(lockKey, "1", { nx: true, px: 120_000 });
+  const got = await redis.set(lockKey, run, { nx: true, px: 120_000 });
   if (!got) return null;
 
   try {
@@ -606,7 +606,8 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
     console.error(`[Escrow] Failed to release task ${onChainId}:`, err);
     return null;
   } finally {
-    await redis.del(lockKey).catch(() => {});
+    // Remove only our own lock. After two minutes it can belong to another run or to an undo hold.
+    await redis.eval("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0", [lockKey], [run]).catch(() => {});
   }
 }
 

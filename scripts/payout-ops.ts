@@ -310,9 +310,20 @@ Still possible on that build, because it does not know the pause:
       need(to.toLowerCase() === helper, "This payment went to another person than the helper of this favour.");
       need(!known.has(b.toLowerCase()), `This payment already belongs to ${known.get(b.toLowerCase())}.`);
       need(units >= escrow.payout && units <= escrow.bounty, `This payment is ${usdc(units)} USDC. The reward is ${usdc(escrow.bounty)} USDC, or ${usdc(escrow.payout)} after fees.`);
+      let risk = "";
+      // Another saved transfer that can still land would pay the helper again.
+      for (const h of [row?.forwardTx, row?.lastForwardTx]) {
+        if (!h || !HASH.test(h) || h.toLowerCase() === b.toLowerCase()) continue;
+        const { sent, final } = await chain.history(server), found = sent.find((t) => t.hash.toLowerCase() === h.toLowerCase());
+        need(!found?.ok, "The chain shows another saved payment for this favour. Use that number.");
+        const number = found ? found.nonce : await numberOf(row?.forwardBytes, h, server);
+        // An old row without bytes: nothing can prove it, and "paid" is its only way out. The person reads the risk.
+        need(number === null ? !row?.forwardBytes : number < final, "Another saved payment for this favour can still land. Closing now could mean two payments.");
+        if (number === null) risk = ` WARNING: an older saved payment ${short(h)} is unknown to the chain and could still land.`;
+      }
       const after = { released: true, forwarded: false, forwardTx: b.toLowerCase(), forwardRecipient: helper };
       return {
-        say: `${name}: close as paid. ${usdc(units)} USDC went to ${short(helper)} from ${from.toLowerCase() === server ? "the server wallet" : `another wallet, ${short(from)}`}. Nothing is sent.`, type: `PAID ${a}`,
+        say: `${name}: close as paid. ${usdc(units)} USDC went to ${short(helper)} from ${from.toLowerCase() === server ? "the server wallet" : `another wallet, ${short(from)}`}. Nothing is sent.${risk}`, type: `PAID ${a}`,
         apply: () => swap(db, key, before, JSON.stringify(after), a),
       };
     }

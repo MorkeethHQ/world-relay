@@ -147,6 +147,23 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
     await save(signer);
     expect(await notPaid("NOT PAID 7", AGAIN)).toBe(0);
   });
+  it("paid by hand is refused while our own saved transfer can still land", async () => {
+    const tryIt = () => go(`paid 7 ${HASH} --apply`, "PAID 7");
+    onChain[HASH] = [{ from: SERVER, to: HELPER, units: REWARD }];
+    const transfer = { chainId: 480, nonce: 1, gas: BigInt(1), maxFeePerGas: BigInt(1), to: USDC as Hex, type: "eip1559" } as const;
+    const save = async (by: typeof signer) => { const bytes = await by.signTransaction(transfer); await row({ forwardTx: keccak256(bytes), forwardBytes: bytes, forwardRecipient: HELPER }); };
+    await save(signer); // number 1 is free
+    expect(await tryIt()).toBe(1);
+    history(release(0), pays(1, SERVER));
+    await save(privateKeyToAccount(("0x" + "13".repeat(32)) as Hex));
+    expect(await tryIt()).toBe(1);
+    await save(signer);
+    expect(await tryIt()).toBe(0);
+
+    await row({ forwardTx: hashOf(77) }); // an old number and nothing else: the person reads the risk
+    said = [];
+    expect([await tryIt(), said.join(" ").includes("could still land")]).toEqual([0, true]);
+  });
   it("does not say that nothing changed when the store sends the write twice", async () => {
     let first = true;
     const twice: Store = { ...store, eval: async (s, k, a) => { const x = await store.eval(s, k, a); if (k.length === 3 && first) { first = false; return store.eval(s, k, a); } return x; } };

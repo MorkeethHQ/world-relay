@@ -308,6 +308,20 @@ describe.skipIf(!HAS_REDIS)("an undo to the release before this one", () => {
   };
   const oldRuns = async () => { const { releaseEscrow } = await undone(); for (let i = 0; i < 3; i++) await Promise.all(Array.from({ length: 5 }, () => releaseEscrow(ID, RECIPIENT))); };
 
+  it("U0 a run that outlives its two minutes does not remove the hold of an undo", async () => {
+    let said = 0;
+    for (let n = 1; n < 60; n++) {
+      await pause(async () => {}); await open(); await restart();
+      let hit = false, code = 1;
+      closeAt = async (s) => { if (s === n && !hit) { hit = true; await db.raw("DEL", `settle:lock:${ID}`); code = await ops("prepare-undo 501160a --apply", "PREPARE UNDO"); } };
+      try { await (await current()).releaseEscrow(ID, RECIPIENT).catch(() => null); } finally { closeAt = null; }
+      if (!hit) break;
+      if (code !== 0) continue;
+      said++;
+      expect([n, await db.raw("GET", `settle:lock:${ID}`)]).toEqual([n, "undo-hold"]);
+    }
+    expect(said).toBeGreaterThan(5);
+  });
   it("U1 control: that build pays although payouts are closed", async () => {
     for (const [name, make] of states) { await pause(make); await oldRuns(); expect([name, paid()]).toEqual([name, 1]); }
   });
