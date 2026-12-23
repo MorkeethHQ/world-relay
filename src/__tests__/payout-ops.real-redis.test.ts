@@ -15,7 +15,7 @@ const store: Store = {
   scan: async (c, o) => await db.raw("SCAN", c, "MATCH", o.match, "COUNT", o.count) as [string, string[]],
   eval: (s, k, a) => db.raw("EVAL", s, k.length, ...k, ...a),
 };
-const SERVER = "0x" + "56".repeat(20), ESCROW = "0x" + "78".repeat(20), USDC = "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1", REWARD = BigInt(2_000_000);
+const signer = privateKeyToAccount(("0x" + "12".repeat(32)) as Hex), SERVER = signer.address.toLowerCase(), ESCROW = "0x" + "78".repeat(20), USDC = "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1", REWARD = BigInt(2_000_000);
 const AGAIN = "PAY 2 USDC TO 3434";
 let onChain: Record<string, Array<{ from: string; to: string; units: bigint }>> = {}, status = 2, sent: Sent[] = [], counts = { final: 1, latest: 1, pending: 1 }, down = false, live: string | null = "501160a0000";
 const chain: Chain = {
@@ -136,11 +136,15 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
     await db.raw("SET", "settle:9", JSON.stringify({ released: true, forwarded: true, forwardTx: hashOf(2) }));
     expect(await notPaid("NOT PAID 7", AGAIN)).toBe(0);
 
-    const bytes = await privateKeyToAccount(("0x" + "12".repeat(32)) as Hex).signTransaction({ chainId: 480, nonce: 1, gas: BigInt(1), maxFeePerGas: BigInt(1), to: USDC as Hex, type: "eip1559" });
-    await row({ forwardTx: keccak256(bytes), forwardBytes: bytes, forwardRecipient: HELPER });
+    const transfer = { chainId: 480, nonce: 1, gas: BigInt(1), maxFeePerGas: BigInt(1), to: USDC as Hex, type: "eip1559" } as const;
+    const save = async (by: typeof signer) => { const bytes = await by.signTransaction(transfer); await row({ forwardTx: keccak256(bytes), forwardBytes: bytes, forwardRecipient: HELPER }); };
+    await save(signer);
     history(release(0)); // number 1 is still free, so the saved transfer can land
     expect((await holds())[0]).toBe(1);
     history(release(0), pays(1, SERVER));
+    await save(privateKeyToAccount(("0x" + "13".repeat(32)) as Hex)); // another wallet signed it: this history says nothing about it
+    expect((await holds())[0]).toBe(1);
+    await save(signer);
     expect(await notPaid("NOT PAID 7", AGAIN)).toBe(0);
   });
   it("does not say that nothing changed when the store sends the write twice", async () => {

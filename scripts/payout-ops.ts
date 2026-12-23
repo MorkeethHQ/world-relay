@@ -28,7 +28,7 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { resolve } from "node:path";
-import { createPublicClient, decodeEventLog, decodeFunctionData, erc20Abi, http, keccak256, parseAbi, parseTransaction, TransactionReceiptNotFoundError, type Hex } from "viem";
+import { createPublicClient, decodeEventLog, decodeFunctionData, erc20Abi, http, keccak256, parseAbi, parseTransaction, recoverTransactionAddress, TransactionReceiptNotFoundError, type Hex } from "viem";
 import { worldchain } from "viem/chains";
 import { SERVER_PAYOUTS_KEY, WAITING_KEY } from "../src/lib/server-payouts";
 import { NEEDS_PERSON_SET } from "../src/lib/needs-person";
@@ -144,9 +144,14 @@ function releases(t: Sent, escrow: string, id: number): boolean {
   if (!t.ok || t.to?.toLowerCase() !== escrow.toLowerCase()) return false;
   try { return decodeFunctionData({ abi: RELEASE_ABI, data: t.input as Hex }).args[0] === BigInt(id); } catch { return false; }
 }
-/** The number a saved signed transfer uses, or null if the bytes do not belong to it. */
-function numberOf(bytes: string | undefined, hash: string): number | null {
-  try { return bytes && keccak256(bytes as Hex) === hash.toLowerCase() ? parseTransaction(bytes as Hex).nonce ?? 0 : null; } catch { return null; }
+/** The number a saved signed transfer uses. Null if the bytes do not belong to it, or if
+ *  another wallet signed them: then this wallet's history says nothing about it. */
+async function numberOf(bytes: string | undefined, hash: string, wallet: string): Promise<number | null> {
+  try {
+    if (!bytes || keccak256(bytes as Hex) !== hash.toLowerCase()) return null;
+    const signer = await recoverTransactionAddress({ serializedTransaction: bytes as never });
+    return signer.toLowerCase() === wallet ? parseTransaction(bytes as Hex).nonce ?? 0 : null;
+  } catch { return null; }
 }
 const usdc = (units: bigint) => Number(units) / 1e6;
 
@@ -325,7 +330,7 @@ Still possible on that build, because it does not know the pause:
       const found = sent.find((t) => t.hash.toLowerCase() === h.toLowerCase());
       need(!found?.ok, "The chain shows a saved payment for this favour. Use paid instead.");
       if (found) continue; // on chain and failed for good
-      const number = numberOf(row?.forwardBytes, h);
+      const number = await numberOf(row?.forwardBytes, h, server);
       need(number !== null && number < final, "The chain does not know a saved payment. It can still land, so this cannot be marked as not paid.");
     }
     const other = sent.find((t) => t.ok && payment(t)?.to === helper && !known.has(t.hash.toLowerCase()));
