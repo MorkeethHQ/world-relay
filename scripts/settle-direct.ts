@@ -16,6 +16,7 @@ console.error(`This script is retired. Nothing was sent.
 It could not see if the escrow of a favour can still pay the helper, so its payment could become a second payment.
 Did you pay the helper by hand? Then run paid at once, never not-paid:
   npx jiti scripts/payout-ops.ts paid <escrow id> <payment number> --apply
-See what waits or needs a person: npx jiti scripts/payout-ops.ts`);
+See what waits or needs a person: npx jiti scripts/payout-ops.ts
+An older folder does not hold payout-ops.ts. It is in the version with the payment lock.`);
 process.exit(1);
 export {};
