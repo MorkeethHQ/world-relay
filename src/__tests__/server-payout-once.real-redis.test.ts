@@ -410,6 +410,23 @@ describe.skipIf(!HAS_REDIS)("unknown results reach the list for a person", () =>
       expect([name, paid(), await db.raw("SISMEMBER", "settle:needs-person", ID), await db.raw("HGET", "settle:needs-person:why", ID)]).toEqual([name, 0, 1, why]);
     }
   });
+  it("L6 a passed deadline is listed while payouts are closed, and does not count as going out", async () => {
+    const waiting = async () => await db.raw("HKEYS", "payouts:waiting");
+    await close(); escrowStatus = 0;
+    await (await current()).releaseEscrow(ID, RECIPIENT);
+    expect(await waiting()).toEqual([`escrow:${ID}`]);
+    deadline = BigInt(1);
+    await (await current()).releaseEscrow(ID, RECIPIENT);
+    expect([txs.length, await waiting(), await db.raw("SISMEMBER", "settle:needs-person", ID)]).toEqual([0, [], 1]);
+  });
+  it("L7 a failed transfer leaves the list when its replacement pays", async () => {
+    revertTransfers = 1;
+    const { releaseEscrow } = await current();
+    await releaseEscrow(ID, RECIPIENT);
+    expect([paid(), await db.raw("SISMEMBER", "settle:needs-person", ID)]).toEqual([0, 1]);
+    for (let i = 0; i < 3; i++) await releaseEscrow(ID, RECIPIENT);
+    expect([paid(), await db.raw("SISMEMBER", "settle:needs-person", ID)]).toEqual([1, 0]);
+  });
   it("L4 a payment that confirms later leaves the list by itself", async () => {
     const { releaseEscrow } = await current();
     const real = chain.waitForTransactionReceipt, look = chain.getTransactionReceipt;

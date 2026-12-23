@@ -571,6 +571,13 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
       return null;
     }
 
+    // Before the pause, so the list is right while payouts are closed too.
+    if (onChainTask.status === 0 && onChainTask.deadline <= BigInt(Math.floor(Date.now() / 1000))) {
+      await listForPerson(redis, String(onChainId), DEADLINE_PASSED);
+      await unparkPayout(`escrow:${onChainId}`); // the escrow takes no claim now, so opening will not send this one
+      return null;
+    }
+
     if (!await serverPayoutsOpen(`escrow:${onChainId}`)) {
       await parkPayout(`escrow:${onChainId}`);
       return null;
@@ -578,11 +585,6 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
 
     // If Open, claim on-chain first (relayer claims on behalf of user)
     if (onChainTask.status === 0) {
-      if (onChainTask.deadline <= BigInt(Math.floor(Date.now() / 1000))) {
-        await listForPerson(redis, String(onChainId), DEADLINE_PASSED);
-        await unparkPayout(`escrow:${onChainId}`); // the escrow takes no claim now, so opening will not send this one
-        return null;
-      }
       const claimHash = await wallet.client.writeContract({
         address: ESCROW_ADDRESS,
         abi: ESCROW_ABI,

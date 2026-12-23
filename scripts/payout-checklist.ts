@@ -34,9 +34,9 @@ export const ONLY_OSCAR = [
 ];
 
 export async function check(args: string[], db: Reader | null, look: Look, out: (s: string) => void): Promise<number> {
+  out(FIRST);
   const [want, ...oldBuilds] = args;
   if (!/^[0-9a-f]{7,40}$/.test(want ?? "")) { out("Give the commit that must be live."); return 1; }
-  out(FIRST);
   let bad = 0;
   const read = (url: string) => look(url, { method: "GET", redirect: "manual", cache: "no-store" });
   const live = async (path: string) => {
