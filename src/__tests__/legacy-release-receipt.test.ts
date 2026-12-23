@@ -29,6 +29,7 @@ vi.mock("@/lib/redis", () => ({
     },
     del: async (key: string) => Number(db.delete(key)),
     eval: async (_script: string, [key]: string[], [expected, next]: string[]) => {
+      if (key.startsWith("settle:lock:")) return db.get(key) === expected ? Number(db.delete(key)) : 0; // a run removes only its own lock
       const prior = JSON.parse(db.get(key) ?? "{}");
       if (!next) return prior.hash === expected ? Number(db.delete(key)) : 0;
       if ((prior.forwardTx ?? "") !== expected) return 0;
