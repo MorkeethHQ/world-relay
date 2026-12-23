@@ -1,7 +1,7 @@
 /**
  * Payout switches and held payments. DRAFT, 23 December 2026: never run on live data.
  *
- * It never signs, never sends and never reads a wallet key. With no --apply it
+ * It never signs, never sends and never uses a wallet key. With no --apply it
  * only reads. With --apply it shows one change and waits for one typed line.
  *
  *   npx tsx scripts/payout-ops.ts                              everything, read only
