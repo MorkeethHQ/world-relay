@@ -16,7 +16,7 @@ const store: Store = {
   eval: (s, k, a) => db.raw("EVAL", s, k.length, ...k, ...a),
 };
 const signer = privateKeyToAccount(("0x" + "12".repeat(32)) as Hex), SERVER = signer.address.toLowerCase(), ESCROW = "0x" + "78".repeat(20), USDC = "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1", REWARD = BigInt(2_000_000);
-const AGAIN = "PAY 2 USDC TO 3434";
+const AGAIN = "NO OTHER WALLET PAID, PAY 2 USDC TO 3434";
 let onChain: Record<string, Array<{ from: string; to: string; units: bigint }>> = {}, status = 2, sent: Sent[] = [], counts = { final: 1, latest: 1, pending: 1 }, down = false, live: string | null = "501160a0000";
 const chain: Chain = {
   finalTransfers: async (h) => onChain[h] ?? null,
@@ -24,6 +24,7 @@ const chain: Chain = {
   history: async () => { if (down) throw new Error("explorer down"); return { sent, ...counts }; },
   nextNonce: async () => 41,
   liveRevision: async () => live,
+  build: async (c) => (/^(501160a|8158fe1)/.test(c) ? "lock" : c.startsWith("abcdef1") ? "pause" : c.startsWith("c56b9c2") ? "old" : null),
 };
 const hashOf = (n: number) => "0x" + String(n).padStart(64, "0");
 const pays = (nonce: number, to = HELPER, units = REWARD, ok = true): Sent => ({ nonce, hash: hashOf(nonce), ok, to: USDC, input: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to as Hex, units] }) });
@@ -45,10 +46,12 @@ beforeEach(async () => {
   await db.raw("SADD", "task_ids", "t7");
   await db.raw("SADD", "settle:needs-person", "7", "bond:t1");
   await db.raw("HSET", "payouts:waiting", "escrow:8", "{}");
+  await db.raw("SET", "task:t8", JSON.stringify({ id: "t8", description: "Water the plants", claimant: HELPER, bountyUsdc: 3, onChainId: 8, pendingRelease: true }));
+  await db.raw("SADD", "task_ids", "t8");
 });
 
 describe.skipIf(!HAS_REDIS)("the operator script", () => {
-  const all = ["", "close-all", "open-helpers", `open-campaign ${CAMPAIGN} dpl_abc`, `first-nonce ${HELPER}`, `paid 7 ${HASH}`, `not-paid 7 ${HELPER}`, "checked bond:t1", "prepare-undo 501160a"];
+  const all = ["", "close-all", "open-one escrow:8", "open-helpers", `open-campaign ${CAMPAIGN} dpl_abc`, `first-nonce ${HELPER}`, `paid 7 ${HASH}`, `not-paid 7 ${HELPER}`, "checked bond:t1", "prepare-undo 501160a dpl_old"];
   it("changes nothing without --apply, or when the typed line is wrong", async () => {
     onChain[HASH] = [{ from: SERVER, to: HELPER, units: REWARD }];
     const before = await dump();
@@ -57,7 +60,7 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
     expect(said.filter((s) => s.startsWith("Type ")).length).toBe(all.length - 1); // a wrong first line asks nothing more
   });
   it("opens and stops both switches", async () => {
-    await go("open-helpers --apply", "OPEN 1 WAITING");
+    await go("open-helpers --apply", "OPEN 1 PAYMENTS");
     await go(`open-campaign ${CAMPAIGN} dpl_abc --apply`, `OPEN ${CAMPAIGN}`);
     expect([await value("payouts:server"), await value(`unlock:${CAMPAIGN}:writer`)]).toEqual([{ open: true }, { open: true, build: "dpl_abc" }]);
     await go("close-all --apply", "STOP PAYOUTS");
@@ -124,7 +127,7 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
   });
   it("not-paid needs two different typed lines, and the second names the money and the person", async () => {
     const before = await dump();
-    for (const typed of [["NOT PAID 7"], ["NOT PAID 7", "NOT PAID 7"], [AGAIN, AGAIN], ["NOT PAID 7", "PAY 2 USDC TO 9999"]]) {
+    for (const typed of [["NOT PAID 7"], ["NOT PAID 7", "NOT PAID 7"], [AGAIN, AGAIN], ["NOT PAID 7", "NO OTHER WALLET PAID, PAY 2 USDC TO 9999"], ["NOT PAID 7", "PAY 2 USDC TO 3434"]]) {
       expect([typed, await notPaid(...typed), await dump()]).toEqual([typed, 1, before]);
     }
     expect(await notPaid("NOT PAID 7", AGAIN)).toBe(0);
@@ -167,32 +170,32 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
   it("does not say that nothing changed when the store sends the write twice", async () => {
     let first = true;
     const twice: Store = { ...store, eval: async (s, k, a) => { const x = await store.eval(s, k, a); if (k.length === 3 && first) { first = false; return store.eval(s, k, a); } return x; } };
-    const code = await run(["open-helpers", "--apply"], twice, chain, (s) => said.push(s), async () => "OPEN 1 WAITING");
+    const code = await run(["open-helpers", "--apply"], twice, chain, (s) => said.push(s), async () => "OPEN 1 PAYMENTS");
     expect([code, first, (await value("payouts:server")).open]).toEqual([0, false, true]);
   });
   it("prepare-undo closes payouts, holds every old favour, and only then names the rollback", async () => {
     await db.raw("SET", "payouts:server", '{"open":true}');
     await db.raw("SET", "settle:9", JSON.stringify({ released: true, forwarded: false, forwardTx: null }));
-    expect(await go("prepare-undo c56b9c2 --apply", "PREPARE UNDO")).toBe(1); // that build can pay twice
+    expect(await go("prepare-undo c56b9c2 dpl_old --apply", "PREPARE UNDO")).toBe(1); // that build can pay twice
     expect((await value("payouts:server")).open).toBe(true);
 
     await db.raw("SET", "settle:lock:9", "1"); // a run is busy: its own end would remove a replaced lock
     said = [];
-    expect(await go("prepare-undo 501160a --apply", "PREPARE UNDO")).toBe(1);
+    expect(await go("prepare-undo 501160a dpl_old --apply", "PREPARE UNDO")).toBe(1);
     expect([(await value("payouts:server")).open, await db.raw("GET", "settle:lock:9"), said.join(" ").includes("DO NOT UNDO"), said.join(" ").includes("vercel")]).toEqual([false, "1", true, false]);
 
     await db.raw("DEL", "settle:lock:9");
     said = [];
-    expect(await go("prepare-undo 501160a --apply", "PREPARE UNDO")).toBe(0);
+    expect(await go("prepare-undo 501160a dpl_old --apply", "PREPARE UNDO")).toBe(0);
     for (const id of [7, 8, 9]) expect([await db.raw("GET", `settle:lock:${id}`), await db.raw("TTL", `settle:lock:${id}`)]).toEqual(["undo-hold", -1]);
-    expect(said.join(" ")).toContain("vercel rollback");
+    expect(said.join(" ")).toContain("vercel rollback dpl_old"); // the exact one, never "the one before"
     expect((await value(`unlock:${CAMPAIGN}:writer`)).open).toBe(false);
   });
   it("keeps an undo hold visible, and lifts it only on the fixed build", async () => {
-    await go("prepare-undo 501160a --apply", "PREPARE UNDO");
+    await go("prepare-undo 501160a dpl_old --apply", "PREPARE UNDO");
     said = []; await go("");
     expect(said.join(" ")).toContain("UNDO HOLD ON: 2");
-    expect(await go("open-helpers --apply", "OPEN 1 WAITING")).toBe(1);
+    expect(await go("open-helpers --apply", "OPEN 1 PAYMENTS")).toBe(1);
     history(release(0));
     said = []; expect(await go(`not-paid 7 ${HELPER} --apply`, "NOT PAID 7", AGAIN)).toBe(1);
     expect(said.join(" ")).toContain("undo hold");
@@ -206,13 +209,59 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
     expect(await lift("abcdef1")).toBe(0);
     expect([await db.raw("GET", "settle:lock:7"), await db.raw("GET", "settle:lock:8"), (await value("payouts:server")).open]).toEqual([null, "1", false]);
   });
+  it("prepare-undo wants a build it can judge and the exact deployment", async () => {
+    const before = await dump();
+    for (const line of ["prepare-undo", "prepare-undo 501160a", "prepare-undo 501160a https://x.vercel.app", "prepare-undo 1234567 dpl_old", "prepare-undo HEAD dpl_old"]) {
+      expect([line, await go(`${line} --apply`, "PREPARE UNDO"), await dump()]).toEqual([line, 1, before]);
+    }
+  });
+
+  const favour = (id: string, more: object) => Promise.all([db.raw("SADD", "task_ids", id), db.raw("SET", `task:${id}`, JSON.stringify({ id, description: `Favour ${id}`, claimant: HELPER, bountyUsdc: 2, pendingRelease: true, onChainId: null, ...more }))]);
+  it("shows one list: every payment that can go out, and every one that needs a person, with the reason", async () => {
+    await favour("a10", { onChainId: 10 }); // approved, on no list at all: the old count left it out
+    await favour("a11", { onChainId: 11 }); await db.raw("SET", "settle:11", JSON.stringify({ released: true, forwarded: false, forwardTx: null, forwardRecipient: HELPER })); // its sends failed
+    await favour("a12", { onChainId: 12, pendingRelease: false }); await db.raw("HSET", "payouts:waiting", "escrow:12", "{}"); // the hourly job skips it
+    await favour("a13", { onChainId: 13 }); await db.raw("SADD", "settle:needs-person", "13"); await db.raw("HSET", "settle:needs-person:why", "13", "another wallet holds the claim on chain");
+    await favour("a14", { onChainId: 14, settlementTx: HASH }); // paid
+    await favour("a15", {}); await db.raw("HSET", "payouts:waiting", "pots:a15", "{}", "don:3", '{"verified":true}');
+    await go("");
+    const text = said.join("\n"), [goes, person] = [text.slice(text.indexOf("Goes out"), text.indexOf("For a person")), text.slice(text.indexOf("For a person"))];
+    const refs = (s: string) => [...s.matchAll(/^ {2}(\S+) {2}/gm)].map((m) => m[1]);
+    expect([goes.split("\n")[0], refs(goes)]).toEqual(["Goes out when payouts open: up to 5", ["escrow:8", "escrow:10", "escrow:11", "don:3", "pots:a15"]]);
+    expect([person.split("\n")[0], refs(person)]).toEqual(["For a person to check: 4", ["escrow:7", "escrow:12", "escrow:13", "bond:t1"]]);
+    expect(goes).toContain('escrow:8  "Water the plants", 3 USDC, helper 0x3434...3434: approved and not paid yet');
+    expect(person).toContain("another wallet holds the claim on chain");
+    expect(person).toContain("so the hourly job skips it");
+
+    expect(await go("open-helpers --apply", "OPEN 1 PAYMENTS")).toBe(1);
+    expect(await go("open-helpers --apply", "OPEN 5 PAYMENTS")).toBe(0);
+  });
+  it("opens for one favour, and for all only when that one is paid", async () => {
+    await favour("a10", { onChainId: 10 });
+    for (const ref of ["escrow:7", "escrow:99", "bond:t1", "8"]) expect([ref, await go(`open-one ${ref} --apply`, `OPEN ONLY ${ref}`)]).toEqual([ref, 1]);
+    expect(await go("open-one escrow:8 --apply", "OPEN ONLY escrow:8")).toBe(0);
+    expect(await value("payouts:server")).toEqual({ open: false, only: "escrow:8" }); // an older build reads this as closed
+    expect(said.join(" ")).toContain("OPEN FOR ONE: escrow:8");
+    expect(await go("open-helpers --apply", "OPEN 2 PAYMENTS")).toBe(1);
+    await favour("t8", { onChainId: 8, pendingRelease: false, settlementTx: HASH });
+    expect(await go("open-helpers --apply", "OPEN 1 PAYMENTS")).toBe(0);
+    await go("close-all --apply", "STOP PAYOUTS");
+    expect(await value("payouts:server")).toEqual({ open: false });
+  });
+  it("opens nothing when a new payment joined the list while the person was reading", async () => {
+    for (const [cmd, line] of [["open-helpers", "OPEN 1 PAYMENTS"], ["open-one escrow:8", "OPEN ONLY escrow:8"]]) {
+      await db.raw("SREM", "task_ids", "a10");
+      const code = await run([...cmd.split(" "), "--apply"], store, chain, (s) => said.push(s), async () => { await favour("a10", { onChainId: 10 }); return line; });
+      expect([cmd, code, await db.raw("GET", "payouts:server")]).toEqual([cmd, 1, null]);
+    }
+  });
   it("saves the first transaction number once and never resets it", async () => {
     await go(`first-nonce ${HELPER} --apply`, "SAVE 41");
     expect(await value(`unlock:relayer:480:${HELPER}`)).toEqual({ next: 41 });
     expect(await go(`first-nonce ${HELPER} --apply`, "SAVE 41")).toBe(1);
   });
   it("writes nothing if the record changed while the person was reading", async () => {
-    const code = await run(["open-helpers", "--apply"], store, chain, (s) => said.push(s), async () => { await db.raw("SET", "payouts:server", '{"open":false}'); return "OPEN 1 WAITING"; });
+    const code = await run(["open-helpers", "--apply"], store, chain, (s) => said.push(s), async () => { await db.raw("SET", "payouts:server", '{"open":false}'); return "OPEN 1 PAYMENTS"; });
     expect([code, (await value("payouts:server")).open]).toEqual([1, false]);
   });
 });

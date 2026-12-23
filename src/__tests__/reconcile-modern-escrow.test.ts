@@ -8,7 +8,7 @@ const fixtures = vi.hoisted(() => ({
   legacy: vi.fn(),
   bet: vi.fn(async () => "0xbet"),
   waitingRelease: vi.fn(async () => true),
-  pause: { open: false },
+  pause: { open: false, only: "" },
   unresolved: vi.fn(async () => Response.json({ released: false }, { status: 409 })),
 }));
 const approvals = { claimId: "claim", proofSubmissionId: "proof", recipient: "fixture" };
@@ -28,7 +28,7 @@ vi.mock("@/app/api/escrow-v2/v4", () => ({
   payWaitingRelease: fixtures.waitingRelease,
 }));
 vi.mock("@/lib/server-payouts", () => ({
-  serverPayoutsOpen: async () => fixtures.pause.open,
+  serverPayoutsOpen: async (ref?: string) => fixtures.pause.open || (!!ref && ref === fixtures.pause.only),
   waitingPayouts: async () => ({ "pots:held": { proofSubmissionId: "proof" }, "don:4": { verified: true }, "escrow:9": {} }),
 }));
 vi.mock("@/lib/campaign-unlock", () => ({ retryPendingUnlocks: async () => ({ retried: 0, settled: 0 }) }));
@@ -59,9 +59,13 @@ it("sends waiting bets and operator releases only while payouts are open, and al
     expect([paused.payoutsOpen, paused.waiting]).toEqual([false, ["pots:held", "don:4", "escrow:9"]]);
     expect(fixtures.waitingRelease).not.toHaveBeenCalled();
     expect(fixtures.bet).not.toHaveBeenCalled();
+    fixtures.pause.only = "don:4"; // open for one: the other entry keeps waiting
+    expect((await run()).payoutsOpen).toBe(false);
+    expect([fixtures.waitingRelease.mock.calls, fixtures.bet.mock.calls]).toEqual([[], [[4, true]]]);
+    fixtures.pause.only = ""; fixtures.bet.mockClear();
     fixtures.pause.open = true;
     await run();
     expect(fixtures.waitingRelease.mock.calls).toEqual([["held", "proof"]]);
     expect(fixtures.bet.mock.calls).toEqual([[4, true]]);
-  } finally { fixtures.pause.open = false; vi.unstubAllEnvs(); }
+  } finally { fixtures.pause.open = false; fixtures.pause.only = ""; vi.unstubAllEnvs(); }
 });

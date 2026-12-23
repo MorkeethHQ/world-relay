@@ -89,24 +89,23 @@ export async function GET(req: NextRequest) {
 
   // Bets and operator releases the pause held. Old escrows are in the loop above.
   const payoutsOpen = await serverPayoutsOpen();
-  if (payoutsOpen) {
-    for (const [ref, held] of Object.entries(await waitingPayouts().catch(() => ({} as Awaited<ReturnType<typeof waitingPayouts>>)))) {
-      const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
-      try {
-        if (kind === "pots") {
-          (await payWaitingRelease(id, held.proofSubmissionId) ? settled : stillPending).push(id);
-        } else if (kind === "don" && typeof held.verified === "boolean") {
-          const hash = await resolveDon(Number(id), held.verified);
-          const task = tasks.find((t) => t.donOnChainId === Number(id));
-          (hash ? settled : stillPending).push(task?.id ?? ref);
-          if (hash && held.verified && task?.claimant) {
-            addNotification({ userId: task.claimant, type: "payment_released", title: "Payment released!", body: "Your winnings were sent to your wallet.", taskId: task.id }).catch(console.error);
-          }
+  for (const [ref, held] of Object.entries(await waitingPayouts().catch(() => ({} as Awaited<ReturnType<typeof waitingPayouts>>)))) {
+    if (!payoutsOpen && !await serverPayoutsOpen(ref)) continue;
+    const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
+    try {
+      if (kind === "pots") {
+        (await payWaitingRelease(id, held.proofSubmissionId) ? settled : stillPending).push(id);
+      } else if (kind === "don" && typeof held.verified === "boolean") {
+        const hash = await resolveDon(Number(id), held.verified);
+        const task = tasks.find((t) => t.donOnChainId === Number(id));
+        (hash ? settled : stillPending).push(task?.id ?? ref);
+        if (hash && held.verified && task?.claimant) {
+          addNotification({ userId: task.claimant, type: "payment_released", title: "Payment released!", body: "Your winnings were sent to your wallet.", taskId: task.id }).catch(console.error);
         }
-      } catch (error) {
-        console.error("[Reconcile] waiting payout failed:", ref, error);
-        stillPending.push(id);
       }
+    } catch (error) {
+      console.error("[Reconcile] waiting payout failed:", ref, error);
+      stillPending.push(id);
     }
   }
 

@@ -407,9 +407,9 @@ export async function serverPayFromPot(
   return writeAndWait("payFromPot", [campaignId, key, recipient, amount], address);
 }
 
-/** Server releases a single favour as the releaser the funder named at fund time. */
-export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${string}`, address: `0x${string}`): Promise<string> {
-  if (!await serverPayoutsOpen()) throw new Error("Payouts are paused. No payment was sent.");
+/** Server releases a single favour as the releaser the funder named at fund time. ref is its name in the waiting list. */
+export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${string}`, address: `0x${string}`, ref?: string): Promise<string> {
+  if (!await serverPayoutsOpen(ref)) throw new Error("Payouts are paused. No payment was sent.");
   return writeAndWait("releaseFavour", [id, recipient], address);
 }
 

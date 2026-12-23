@@ -53,6 +53,7 @@ const redis = {
   sadd: (k: string, v: string) => io(() => db.raw("SADD", k, v)),
   srem: (k: string, v: string) => io(() => db.raw("SREM", k, v)),
   hsetnx: (k: string, f: string, v: string) => io(() => db.raw("HSETNX", k, f, v)),
+  hset: (k: string, o: Record<string, string>) => io(() => db.raw("HSET", k, ...Object.entries(o).flat())),
   hdel: (k: string, f: string) => io(() => db.raw("HDEL", k, f)),
   hget: (k: string, f: string) => io(() => db.raw("HGET", k, f)),
   hexists: (k: string, f: string) => io(() => db.raw("HEXISTS", k, f)),
@@ -76,6 +77,7 @@ const ABI = parseAbi([
 type Req = { nonce: number; fn: string; to?: string };
 type Tx = { hash: string; fn: string; to?: string; ok: boolean; block: number };
 let txs: Tx[] = [], nonce = 0, height = 100, finalized = 0, escrowStatus = 1, betStatus = 1, relayer = "";
+let deadline = BigInt(4_000_000_000), holder: string | null = null;
 let revertTransfers = 0, loseReply = false;
 const asReq = (data: `0x${string}`, n: number): Req => {
   const { functionName, args } = decodeFunctionData({ abi: ABI, data });
@@ -105,7 +107,7 @@ function mine(bytes: `0x${string}`): string {
 }
 const chain = {
   readContract: ({ functionName }: { functionName: string }) => io(() =>
-    functionName === "getTask" ? { status: escrowStatus, claimant: relayer, bounty: BigInt(2_000_000) }
+    functionName === "getTask" ? { status: escrowStatus, claimant: holder ?? relayer, bounty: BigInt(2_000_000), deadline }
       : functionName === "tasks" ? ["", "", "", BigInt(0), BigInt(0), BigInt(0), betStatus]
       : functionName === "balanceOf" ? BigInt(1_000_000_000) : BigInt(0)),
   prepareTransactionRequest: ({ data }: { data: `0x${string}` }) => io(() => asReq(data, nonce)),
@@ -164,7 +166,7 @@ beforeEach(async () => {
   if (!HAS_REDIS) return;
   await wipe();
   world.redis = redis; world.chain = chain;
-  txs = []; nonce = 0; height = 100; finalized = 1_000_000; escrowStatus = 1; betStatus = 1; revertTransfers = 0; loseReply = false;
+  txs = []; nonce = 0; height = 100; finalized = 1_000_000; escrowStatus = 1; betStatus = 1; deadline = BigInt(4_000_000_000); revertTransfers = 0; loseReply = false;
   step = 0; crashAt = null; dead = false;
   vi.stubEnv("XMTP_WALLET_KEY", KEY);
   vi.stubEnv("NEXT_PUBLIC_UMA_ORACLE_ADDRESS", "0x" + "56".repeat(20));
@@ -298,7 +300,7 @@ describe.skipIf(!HAS_REDIS)("an undo to the release before this one", () => {
   const ops = async (line: string, typed: string) => {
     const { run } = await import("../../scripts/payout-ops");
     const store = { ...redis, scard: (k: string) => db.raw("SCARD", k), scan: (c: string | number, o: { match: string; count: number }) => db.raw("SCAN", c, "MATCH", o.match, "COUNT", o.count) };
-    return run(line.split(" "), store as never, { liveRevision: async () => FIXED } as never, () => {}, async () => typed);
+    return run(line.split(" "), store as never, { liveRevision: async () => FIXED, build: async (c: string) => (c === FIXED ? "pause" : "lock") } as never, () => {}, async () => typed);
   };
   const pause = async (make: () => Promise<unknown>) => {
     await wipe(); txs = []; nonce = 0; escrowStatus = 1; await close();
@@ -313,7 +315,7 @@ describe.skipIf(!HAS_REDIS)("an undo to the release before this one", () => {
     for (let n = 1; n < 60; n++) {
       await pause(async () => {}); await open(); await restart();
       let hit = false, code = 1;
-      closeAt = async (s) => { if (s === n && !hit) { hit = true; await db.raw("DEL", `settle:lock:${ID}`); code = await ops("prepare-undo 501160a --apply", "PREPARE UNDO"); } };
+      closeAt = async (s) => { if (s === n && !hit) { hit = true; await db.raw("DEL", `settle:lock:${ID}`); code = await ops("prepare-undo 501160a dpl_old --apply", "PREPARE UNDO"); } };
       try { await (await current()).releaseEscrow(ID, RECIPIENT).catch(() => null); } finally { closeAt = null; }
       if (!hit) break;
       if (code !== 0) continue;
@@ -328,7 +330,7 @@ describe.skipIf(!HAS_REDIS)("an undo to the release before this one", () => {
   it("U2 after prepare-undo it pays nobody, and the fixed build pays once after end-undo", async () => {
     for (const [name, make] of states) {
       await pause(make);
-      expect([name, await ops("prepare-undo 501160a --apply", "PREPARE UNDO")]).toEqual([name, 0]);
+      expect([name, await ops("prepare-undo 501160a dpl_old --apply", "PREPARE UNDO")]).toEqual([name, 0]);
       await oldRuns();
       expect([name, txs.length]).toEqual([name, 0]);
       expect(await ops(`end-undo ${FIXED} --apply`, `END UNDO ON ${FIXED}`)).toBe(0);
@@ -393,6 +395,20 @@ describe.skipIf(!HAS_REDIS)("unknown results reach the list for a person", () =>
     await assertTaskCompletion("lost", "x", RECIPIENT);
     expect(await assertTaskCompletion("fine", "x", RECIPIENT)).not.toBeNull();
     expect(await listed()).toEqual(["bond:lost"]);
+  });
+  it("L5 each payment that stops for good is on the list, with its reason", async () => {
+    const cases: Array<[string, () => unknown, string]> = [
+      ["the deadline passed", () => { escrowStatus = 0; deadline = BigInt(1); }, "the escrow deadline passed before the payment went out"],
+      ["another wallet holds the claim", () => { holder = "0x" + "99".repeat(20); }, "another wallet holds the claim on chain"],
+      ["the transfer fails", () => { revertTransfers = 1; }, "a transfer to the helper failed on chain"],
+    ];
+    for (const [name, make, why] of cases) {
+      await wipe(); txs = []; nonce = 0; escrowStatus = 1; deadline = BigInt(4_000_000_000); holder = null; revertTransfers = 0;
+      make();
+      await (await current()).releaseEscrow(ID, RECIPIENT);
+      holder = null;
+      expect([name, paid(), await db.raw("SISMEMBER", "settle:needs-person", ID), await db.raw("HGET", "settle:needs-person:why", ID)]).toEqual([name, 0, 1, why]);
+    }
   });
   it("L4 a payment that confirms later leaves the list by itself", async () => {
     const { releaseEscrow } = await current();
@@ -525,6 +541,26 @@ describe.skipIf(!HAS_REDIS)("the server payout pause", () => {
     } finally { chain.waitForTransactionReceipt = wait; chain.readContract = read; }
   });
 
+  it("S6c open for one: that favour is paid once, and every other payment waits", async () => {
+    vi.resetModules();
+    vi.stubEnv("NEXT_PUBLIC_DON_ADDRESS", "0x" + "78".repeat(20));
+    const { releaseEscrow, resolveDon } = await current(), { serverReleaseFavour } = await import("@/lib/favour-pots"), { reserveOneSend } = await import("@/lib/needs-person");
+    const only = (ref: string) => db.raw("SET", "payouts:server", JSON.stringify({ open: false, only: ref }));
+    const id = ("0x" + "1".repeat(64)) as `0x${string}`, pots = ("0x" + "2".repeat(40)) as `0x${string}`;
+    await only(`escrow:${ID}1`); // a longer id that starts the same
+    await releaseEscrow(ID, RECIPIENT); await resolveDon(3, true);
+    await expect(serverReleaseFavour(id, RECIPIENT as `0x${string}`, pots, "pots:t1")).rejects.toThrow("paused");
+    await expect(serverReleaseFavour(id, RECIPIENT as `0x${string}`, pots)).rejects.toThrow("paused");
+    expect(await reserveOneSend(redis as never, "uma:attempt:t1", "bond:t1")).toBe(false);
+    expect(txs.length).toBe(0);
+
+    await only(`escrow:${ID}`);
+    for (let i = 0; i < 4; i++) await Promise.all([releaseEscrow(ID, RECIPIENT), releaseEscrow(ID, RECIPIENT), resolveDon(3, true)]);
+    expect([paid(), txs.filter((t) => t.fn === "resolve").length]).toEqual([1, 0]);
+    await only("don:3");
+    for (let i = 0; i < 3; i++) await resolveDon(3, true);
+    expect([paid(), txs.filter((t) => t.fn === "resolve").length]).toEqual([1, 1]);
+  });
   it("S7 a bet result waits, keeps the first result, and resolves once", async () => {
     vi.resetModules();
     vi.stubEnv("NEXT_PUBLIC_DON_ADDRESS", "0x" + "78".repeat(20));

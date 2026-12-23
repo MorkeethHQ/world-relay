@@ -494,7 +494,7 @@ describe("Existing funded escrows during a deployment", () => {
     chain.favour = funded({ deadline: BigInt(Math.floor(Date.now() / 1000) - 10) });
     const payout = await post({ action: "review-release", taskId: "fav-1", secret: "s3cret-admin", proofSubmissionId: "approved-proof" });
     expect(payout.status).toBe(200);
-    expect(pots.serverReleaseFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), HELPER, storedContract);
+    expect(pots.serverReleaseFavour).toHaveBeenLastCalledWith(favourIdFor(POSTER, "fav-1"), HELPER, storedContract, "pots:fav-1");
     expect(pots.withdrawFeesBestEffort).toHaveBeenLastCalledWith(storedContract);
     seed(pinnedTask);
     const task = tasks.get("fav-1")! as unknown as import("@/lib/types").Task;

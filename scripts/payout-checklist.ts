@@ -5,34 +5,38 @@
  * the live app, and the store with reads only. It has no command that changes
  * anything, uses no wallet key and prints no setting value.
  *
- *   npx tsx scripts/payout-checklist.ts <commit that must be live> [old build address ...]
+ *   npx jiti scripts/payout-checklist.ts <commit that must be live> [old build address ...]
  */
-import { resolve } from "node:path";
-import { SERVER_PAYOUTS_KEY, WAITING_KEY } from "../src/lib/server-payouts";
-import { NEEDS_PERSON_SET } from "../src/lib/needs-person";
+import { SERVER_PAYOUTS_KEY } from "../src/lib/server-payouts";
 import { unlockKeys } from "../src/lib/unlock-payout-safety";
 import { CAMPAIGNS } from "../src/lib/campaigns";
+import { describe, heldPayments, type Reader } from "./payout-list";
+import { loadPayoutSettings } from "./payout-settings";
 
 const SITE = "https://world-relay.vercel.app";
-export type Reader = {
-  get(k: string): Promise<unknown>;
-  hgetall(k: string): Promise<Record<string, unknown> | null>;
-  smembers(k: string): Promise<unknown[]>;
-};
+export type { Reader };
 export type Look = (url: string, init: { method: "GET"; redirect: "manual"; cache: "no-store" }) => Promise<Pick<Response, "status" | "headers" | "json">>;
+
+/** Printed before everything else, because no code can stop that button. */
+export const FIRST = "FIRST: never use the rollback button on the Vercel site. No code can guard it, and the older version can pay while payouts are closed. To go back, use the undo of the release file. It runs prepare-undo first.";
 
 /** Nobody can check these from this computer. */
 export const ONLY_OSCAR = [
   "Vercel settings: NEXT_PUBLIC_UMA_ORACLE_ADDRESS and NEXT_PUBLIC_DON_ADDRESS have no value.",
   "Vercel protection: every address of an older build asks for a login, not only the ones given here.",
-  "Close payouts for real: payout-ops close-all --apply, then read it back here.",
+  "Vercel Skew Protection: a page still on the old version must not reach the old build. Turn it off, or wait until it has run out.",
+  "Close payouts for real: payout-ops close-all --apply, then read it back here. Then wait 5 minutes. A release that had begun can still finish. Its escrow contract pays it once.",
+  "Read every waiting entry above by hand. An entry the hourly job skips is never sent, also not after opening. Decide each one.",
+  "No oracle may be set while the bond code is as it is now. A second bond is possible once an earlier one is old. Have that closed before anyone sets an oracle.",
+  "The old escrow must have nothing open. The daily job on this Mac at 08:10 returns expired favours from it and does not know the pause. If a favour is ever open there, stop that job first.",
   "Let one hourly run finish with payouts closed. Compare its waiting list and its list for a person with the public chain.",
-  "Say yes to opening. Then open for one small payment, see one transfer, and see still one after two more hourly runs.",
+  "Say yes to opening. Open one favour first: payout-ops open-one <entry> --apply. See one transfer, and see still one after two more hourly runs. Then run close-all, and only then think about open-helpers.",
 ];
 
 export async function check(args: string[], db: Reader | null, look: Look, out: (s: string) => void): Promise<number> {
   const [want, ...oldBuilds] = args;
   if (!/^[0-9a-f]{7,40}$/.test(want ?? "")) { out("Give the commit that must be live."); return 1; }
+  out(FIRST);
   let bad = 0;
   const read = (url: string) => look(url, { method: "GET", redirect: "manual", cache: "no-store" });
   const live = async (path: string) => {
@@ -45,7 +49,7 @@ export async function check(args: string[], db: Reader | null, look: Look, out: 
     if (!ok) bad++;
     out(`${ok ? "OK  " : "STOP"} ${name}: ${detail}`);
   };
-  const value = (raw: unknown) => { try { return (typeof raw === "string" ? JSON.parse(raw) : raw) as { open?: unknown } | null; } catch { return null; } };
+  const value = (raw: unknown) => { try { return (typeof raw === "string" ? JSON.parse(raw) : raw) as { open?: unknown; only?: unknown } | null; } catch { return null; } };
 
   await item("Live build", async () => {
     const rev = String((await live("/api/health")).body?.revision ?? "");
@@ -80,18 +84,25 @@ export async function check(args: string[], db: Reader | null, look: Look, out: 
       return [same, same ? "the live app knows a favour from the store here" : "the live app does not know a favour from the store here"];
     });
     await item("Payments to helpers", async () => {
-      const open = value(await db.get(SERVER_PAYOUTS_KEY))?.open;
+      const now = value(await db.get(SERVER_PAYOUTS_KEY)), open = now?.open;
+      if (typeof now?.only === "string") return [false, `OPEN FOR ONE: ${now.only}`];
       return [open === false, open === false ? "closed" : open === true ? "OPEN" : "no saved value, which also stops them. Run close-all so that it is written"];
     });
     for (const { id } of CAMPAIGNS.filter((c) => c.unlock)) await item(`Campaign ${id}`, async () => {
       const open = value(await db.get(unlockKeys.writerSwitch(id)))?.open === true;
       return [!open, open ? "OPEN" : "closed"];
     });
+    // One reading for both lines, so they cannot disagree.
+    const held = heldPayments(db);
+    held.catch(() => {});
     await item("List for a person", async () => {
-      const n = (await db.smembers(NEEDS_PERSON_SET)).length;
-      return [n === 0, n ? `${n} to check first, see payout-ops` : "empty"];
+      const list = (await held).filter((h) => h.person);
+      return [!list.length, list.length ? [`${list.length} to check first, see payout-ops`, ...list.map((h) => `       ${describe(h)}`)].join("\n") : "empty"];
     });
-    await item("Waiting payments", async () => [true, `${Object.keys((await db.hgetall(WAITING_KEY)) ?? {}).length} go out after opening`]);
+    await item("Waiting payments", async () => {
+      const list = (await held).filter((h) => h.sends);
+      return [true, [`up to ${list.length} go out after opening`, ...list.map((h) => `       ${describe(h)}`)].join("\n")];
+    });
   }
   out(bad ? `${bad} not passed. Do not open payouts.` : "Everything this script can see passed. The list below still decides.");
   out("Only Oscar can do these:");
@@ -100,13 +111,12 @@ export async function check(args: string[], db: Reader | null, look: Look, out: 
 }
 
 async function main() {
-  const { config } = await import("dotenv");
-  config({ path: resolve(__dirname, "../.env.local"), quiet: true });
+  loadPayoutSettings();
   const { Redis } = await import("@upstash/redis");
   const [url, token] = [process.env.KV_REST_API_URL, process.env.KV_REST_API_TOKEN];
   const store = url && token ? new Redis({ url, token }) : null;
-  // Three reads and nothing else can reach the store from here.
-  const reader: Reader | null = store && { get: (k) => store.get(k), hgetall: (k) => store.hgetall(k), smembers: (k) => store.smembers(k) };
+  // Four reads and nothing else can reach the store from here.
+  const reader: Reader | null = store && { get: (k) => store.get(k), hgetall: (k) => store.hgetall(k), smembers: (k) => store.smembers(k), scan: (c, o) => store.scan(c, o) };
   process.exitCode = await check(process.argv.slice(2), reader, fetch as Look, console.log);
 }
 

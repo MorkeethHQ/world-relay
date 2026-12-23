@@ -4,6 +4,7 @@ import type { Task } from "./types";
 // ONE PAUSE for every payment the server signs to a helper or as a bond.
 //
 //   payouts:server   {"open":true}   only an operator writes it, no build does
+//                    {"open":false,"only":"escrow:7"}  opens that one payment and no other
 //   payouts:waiting  hash            payouts the pause held, one field each:
 //     escrow:<onChainId>  the hourly job sends it through releaseEscrow
 //     don:<id>            {verified}, the hourly job resolves the bet
@@ -17,11 +18,12 @@ export const WAITING_KEY = "payouts:waiting";
 
 /** For a write that must read the switch in the same step as its reservation. */
 export const PAYOUTS_OPEN_LUA = `
-local function payoutsOpen(k)
+local function payoutsOpen(k, ref)
   local raw = redis.call('GET', k)
   if not raw then return false end
   local ok, v = pcall(cjson.decode, raw)
-  return ok and type(v) == 'table' and v.open == true
+  if not ok or type(v) ~= 'table' then return false end
+  return v.open == true or (ref ~= nil and v.only == ref)
 end
 `;
 
@@ -30,11 +32,13 @@ function parse<T>(raw: unknown): T | null {
   try { return JSON.parse(raw) as T; } catch { return null; }
 }
 
-export async function serverPayoutsOpen(): Promise<boolean> {
+/** ref is the name of the payment in the waiting list. Without it, only a full opening counts. */
+export async function serverPayoutsOpen(ref?: string): Promise<boolean> {
   try {
     const redis = getRedis();
     if (!redis) return false;
-    return parse<{ open?: unknown }>(await redis.get(SERVER_PAYOUTS_KEY))?.open === true;
+    const now = parse<{ open?: unknown; only?: unknown }>(await redis.get(SERVER_PAYOUTS_KEY));
+    return now?.open === true || (ref !== undefined && now?.only === ref);
   } catch (err) {
     console.error("[Payouts] the switch could not be read, so payouts stay closed:", err);
     return false;

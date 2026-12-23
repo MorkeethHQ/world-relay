@@ -2,7 +2,7 @@ import { createWalletClient, createPublicClient, http, parseUnits, formatUnits, 
 import { privateKeyToAccount } from "viem/accounts";
 import { worldchain } from "viem/chains";
 import { getRedis } from "./redis";
-import { listForPerson, NEEDS_PERSON_SET } from "./needs-person";
+import { DEADLINE_PASSED, OTHER_WALLET, listForPerson, NEEDS_PERSON_SET } from "./needs-person";
 import { parkedPayout, parkPayout, PAYOUTS_OPEN_LUA, SERVER_PAYOUTS_KEY, serverPayoutsOpen, unparkPayout } from "./server-payouts";
 import { custodyClosed } from "./custody";
 
@@ -347,7 +347,7 @@ async function forwardPayout(
     } catch {
       // Only rebroadcast the identical, already reserved transaction, and not
       // while payouts are paused: a stop before the first send looks the same.
-      if (!await serverPayoutsOpen()) {
+      if (!await serverPayoutsOpen(`escrow:${onChainId}`)) {
         if (prior.forwardBytes) await parkPayout(`escrow:${onChainId}`);
       } else if (prior.forwardBytes && prior.forwardSigner === wallet.account.address.toLowerCase() &&
           keccak256(prior.forwardBytes) === prior.forwardTx) {
@@ -366,7 +366,7 @@ async function forwardPayout(
     await holdForPerson(redis, onChainId);
     return null;
   }
-  if (!await serverPayoutsOpen()) {
+  if (!await serverPayoutsOpen(`escrow:${onChainId}`)) {
     await parkPayout(`escrow:${onChainId}`);
     return null;
   }
@@ -394,7 +394,7 @@ async function forwardPayout(
     // The pause is read in the write that reserves the transfer. Closing it
     // before this write stops the payment. Closing it after lets this one finish.
     const locked = await redis.eval(PAYOUTS_OPEN_LUA + `
-      if not payoutsOpen(KEYS[2]) then return -1 end
+      if not payoutsOpen(KEYS[2], ARGV[3]) then return -1 end
       local raw = redis.call('GET', KEYS[1])
       if not raw then return 0 end
       local row = cjson.decode(raw)
@@ -403,7 +403,7 @@ async function forwardPayout(
       if not row.released or row.forwarded or hash ~= ARGV[1] then return 0 end
       redis.call('SET', KEYS[1], ARGV[2])
       return 1
-    `, [key, SERVER_PAYOUTS_KEY], [prior.forwardTx ?? "", JSON.stringify(reserved)]);
+    `, [key, SERVER_PAYOUTS_KEY], [prior.forwardTx ?? "", JSON.stringify(reserved), `escrow:${onChainId}`]);
     if (locked === -1) await parkPayout(`escrow:${onChainId}`);
     if (locked !== 1) return null;
     await wallet.client.sendRawTransaction({ serializedTransaction });
@@ -414,7 +414,7 @@ async function forwardPayout(
     // reverted and safely re-sends on the next attempt.
     if (forwardRcpt.status !== "success" || forwardRcpt.transactionHash.toLowerCase() !== transferHash.toLowerCase()) {
       console.error(`[Escrow] Task ${onChainId}: forward transfer ${transferHash} reverted on-chain`);
-
+      await listForPerson(redis, String(onChainId), "a transfer to the helper failed on chain");
       return null;
     }
 
@@ -473,7 +473,7 @@ async function finishLegacyRelease(
           return null;
         }
       }
-      if (await serverPayoutsOpen()) await wallet.client.sendRawTransaction({ serializedTransaction: attempt.bytes }).catch(() => null);
+      if (await serverPayoutsOpen(`escrow:${onChainId}`)) await wallet.client.sendRawTransaction({ serializedTransaction: attempt.bytes }).catch(() => null);
       else await parkPayout(`escrow:${onChainId}`);
       await listForPerson(redis, String(onChainId), "a saved release has no receipt");
       return null;
@@ -567,16 +567,22 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
       console.error(
         `[Escrow] Task ${onChainId}: on-chain claimant ${onChainTask.claimant} is not the relayer ${wallet.account.address} — refusing to release (on-chain claim hijack).`
       );
+      await listForPerson(redis, String(onChainId), OTHER_WALLET);
       return null;
     }
 
-    if (!await serverPayoutsOpen()) {
+    if (!await serverPayoutsOpen(`escrow:${onChainId}`)) {
       await parkPayout(`escrow:${onChainId}`);
       return null;
     }
 
     // If Open, claim on-chain first (relayer claims on behalf of user)
     if (onChainTask.status === 0) {
+      if (onChainTask.deadline <= BigInt(Math.floor(Date.now() / 1000))) {
+        await listForPerson(redis, String(onChainId), DEADLINE_PASSED);
+        await unparkPayout(`escrow:${onChainId}`); // the escrow takes no claim now, so opening will not send this one
+        return null;
+      }
       const claimHash = await wallet.client.writeContract({
         address: ESCROW_ADDRESS,
         abi: ESCROW_ABI,
@@ -928,7 +934,7 @@ export async function resolveDon(donOnChainId: number, verified: boolean): Promi
     const ref = `don:${donOnChainId}`;
     if (!await parkPayout(ref, { verified })) return null;
     if ((await parkedPayout<{ verified: boolean }>(ref))?.verified !== verified) return null;
-    if (!await serverPayoutsOpen()) return null;
+    if (!await serverPayoutsOpen(ref)) return null;
     const pub = getPublicClient();
     const bet = await pub.readContract({ address: DON_ADDRESS, abi: DON_RESOLVE_ABI, functionName: "tasks", args: [BigInt(donOnChainId)] });
     if (bet[6] !== DON_STAKED) {
