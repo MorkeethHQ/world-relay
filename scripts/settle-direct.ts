@@ -8,11 +8,14 @@
  *
  * The normal payment comes from the escrow: the poster releases it in the app,
  * or the hourly job sends an approved one. If an old escrow can never pay a
- * helper, a person checks the chain, pays by hand once, and closes the favour
- * with scripts/payout-ops.ts paid.
+ * helper, a person checks the chain, pays by hand once, and runs paid at once
+ * in scripts/payout-ops.ts. Never not-paid: it does not see a payment from
+ * another wallet, so the app would pay a second time.
  */
 console.error(`This script is retired. Nothing was sent.
 It could not see if the escrow of a favour can still pay the helper, so its payment could become a second payment.
-See what waits or needs a person: npx tsx scripts/payout-ops.ts`);
+Did you pay the helper by hand? Then run paid at once, never not-paid:
+  npx jiti scripts/payout-ops.ts paid <escrow id> <payment number> --apply
+See what waits or needs a person: npx jiti scripts/payout-ops.ts`);
 process.exit(1);
 export {};
