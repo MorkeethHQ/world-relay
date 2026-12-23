@@ -12,6 +12,13 @@
  *   npx tsx scripts/payout-ops.ts paid <escrow id> <payment number>
  *   npx tsx scripts/payout-ops.ts not-paid <escrow id> <helper address>   two typed lines, see below
  *   npx tsx scripts/payout-ops.ts checked <list entry>         take a bond or release entry off the list
+ *   npx tsx scripts/payout-ops.ts prepare-undo <commit>        BEFORE an undo: close payouts and hold every old favour
+ *   npx tsx scripts/payout-ops.ts end-undo <commit>            after that fixed build is live again: lift the holds
+ *
+ * UNDO. Older builds do not know the pause, so closing it is not enough. They do
+ * respect a run lock on a favour. prepare-undo closes payouts, sets a lock with no
+ * end on every old favour, reads it all back, and only then prints the rollback
+ * command. It never rolls back itself. Go back to 501160a or 8158fe1 only.
  *
  * not-paid is the only command that lets money go out again. It needs proof:
  * every transaction the server wallet ever made, with no number missing and none
@@ -32,6 +39,10 @@ const USDC = "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1";
 const HASH = /^0x[0-9a-fA-F]{64}$/, WALLET = /^0x[0-9a-fA-F]{40}$/;
 const LEGACY_RELEASED = 2;
 const RELEASE_ABI = parseAbi(["function releasePayment(uint256 id)"]);
+const LIVE = "https://world-relay.vercel.app/api/health";
+/** Builds that respect the run lock and send at most once per saved transfer. Older ones can pay twice. */
+const UNDO_FLOOR = ["501160a", "8158fe1"];
+const UNDO_HOLD = "undo-hold";
 const EXPLORER = "https://worldchain-mainnet.explorer.alchemy.com/api";
 
 export type Store = {
@@ -52,11 +63,13 @@ export type Chain = {
   escrow(id: number): Promise<{ address: string; status: number; claimant: string; bounty: bigint; payout: bigint }>;
   /** What the wallet signed, and how many numbers it has used: final, latest and pending. */
   history(wallet: string): Promise<{ sent: Sent[]; final: number; latest: number; pending: number }>;
+  /** The commit the live app reports, or null if it reports none. */
+  liveRevision(): Promise<string | null>;
   /** The next number, or null while a transaction of this wallet is still pending. */
   nextNonce(address: string): Promise<number | null>;
 };
 type Row = { released?: boolean; forwarded?: boolean; forwardTx?: string | null; lastForwardTx?: string | null; forwardRecipient?: string; forwardBytes?: string };
-type Change = { say: string; type: string; second?: { say: string; type: string }; apply: () => Promise<boolean> };
+type Change = { say: string; type: string; second?: { say: string; type: string }; apply: () => Promise<boolean>; after?: string };
 class Refused extends Error {}
 
 const parse = <T,>(raw: unknown): T | null => {
@@ -137,6 +150,28 @@ function numberOf(bytes: string | undefined, hash: string): number | null {
 }
 const usdc = (units: bigint) => Number(units) / 1e6;
 
+/** Every old favour id any record knows. Too many is harmless. */
+async function oldFavours(db: Store): Promise<string[]> {
+  const ids = new Set<string>();
+  for (const t of await favours(db)) if (t.onChainId != null) ids.add(String(t.onChainId));
+  for (const f of Object.keys((await db.hgetall(WAITING_KEY)) ?? {})) if (f.startsWith("escrow:")) ids.add(f.slice(7));
+  for (const m of (await db.smembers(NEEDS_PERSON_SET)).map(String)) if (/^\d+$/.test(m)) ids.add(m);
+  await rowsOf<Row>(db, "settle:*", (key) => ids.add(key.slice(7)));
+  return [...ids].sort((x, y) => Number(x) - Number(y));
+}
+/** A stop must always win, so this compares nothing. */
+async function closeAll(db: Store) {
+  for (const key of [SERVER_PAYOUTS_KEY, ...campaigns().map(unlockKeys.writerSwitch)]) {
+    await db.eval("return redis.call('SET', KEYS[1], ARGV[1])", [key], ['{"open":false}']);
+  }
+}
+async function undoHolds(db: Store): Promise<string[]> {
+  const held: string[] = [];
+  for (const id of await oldFavours(db)) if (await text(db, `settle:lock:${id}`) === UNDO_HOLD) held.push(id);
+  return held;
+}
+const lockReason = (lock: string) => lock === UNDO_HOLD ? "An undo hold is on. Run end-undo after the fixed build is live." : "A payment run holds this favour now. Try again in 3 minutes.";
+
 const campaigns = () => CAMPAIGNS.filter((c) => c.unlock).map((c) => c.id);
 
 async function status(db: Store, out: (s: string) => void) {
@@ -147,6 +182,8 @@ async function status(db: Store, out: (s: string) => void) {
     const s = parse<{ open?: unknown; build?: string }>(await db.get(unlockKeys.writerSwitch(id)));
     out(`Campaign ${id}: ${s?.open === true ? `OPEN for build ${s.build}` : "closed"}, ${inFlight} in flight`);
   }
+  const undo = await undoHolds(db);
+  if (undo.length) out(`UNDO HOLD ON: ${undo.length} old favours are not paid until you run end-undo (${undo.join(", ")})`);
   out(`Campaign payouts in the queue: ${await db.scard(unlockKeys.retry)}`);
   const waiting = Object.keys((await db.hgetall(WAITING_KEY)) ?? {});
   out(`Waiting for payouts to open: ${waiting.length}${waiting.length ? ` (${waiting.join(", ")})` : ""}`);
@@ -175,16 +212,54 @@ async function plan(args: string[], db: Store, chain: Chain): Promise<Change> {
   if (cmd === "close-all") {
     return {
       say: `Stop payments to helpers and every campaign payout (${campaigns().join(", ")}).`, type: "STOP PAYOUTS",
+      apply: async () => { await closeAll(db); return true; },
+    };
+  }
+  if (cmd === "prepare-undo") {
+    need(UNDO_FLOOR.includes((a ?? "").slice(0, 7)), `Name the build you go back to: ${UNDO_FLOOR.join(" or ")}. Any older build can pay twice.`);
+    const ids = await oldFavours(db);
+    return {
+      say: `Close all payouts and hold ${ids.length} old favours, so build ${a.slice(0, 7)} cannot pay them.`, type: "PREPARE UNDO",
       apply: async () => {
-        // No comparison here: a stop must always win.
-        for (const key of [SERVER_PAYOUTS_KEY, ...campaigns().map(unlockKeys.writerSwitch)]) {
-          await db.eval("return redis.call('SET', KEYS[1], ARGV[1])", [key], ['{"open":false}']);
+        await closeAll(db);
+        const busy: string[] = [];
+        // Read the ids again: a favour can be new since the first read. Never
+        // replace the lock of a run, because that run removes it when it ends.
+        for (const id of await oldFavours(db)) {
+          await db.eval("return redis.call('SET', KEYS[1], ARGV[1], 'NX') and 1 or 0", [`settle:lock:${id}`], [UNDO_HOLD]);
+          if (await text(db, `settle:lock:${id}`) !== UNDO_HOLD) busy.push(id);
         }
+        for (const key of [SERVER_PAYOUTS_KEY, ...campaigns().map(unlockKeys.writerSwitch)]) {
+          need(parse<{ open?: unknown }>(await text(db, key))?.open === false, "Payouts did not read back as closed. DO NOT UNDO.");
+        }
+        need(!busy.length, `Payouts are closed, but a payment run still holds ${busy.join(", ")}. DO NOT UNDO yet. Run this again in 3 minutes.`);
+        return true;
+      },
+      after: `Payouts are closed and every old favour is held. Now Oscar can go back to build ${a.slice(0, 7)}: npx vercel rollback <that deployment>
+Still possible on that build, because it does not know the pause:
+  an operator release from an escrow, which pays once by its contract
+  the dispute bond, if the live settings name an oracle
+  a bet result, if the live settings name a bet contract`,
+    };
+  }
+  if (cmd === "end-undo") {
+    const held = await undoHolds(db);
+    need(held.length, "There is no undo hold.");
+    const live = await chain.liveRevision();
+    need(/^[0-9a-f]{7,40}$/.test(a ?? "") && !UNDO_FLOOR.includes(a.slice(0, 7)), "Name the fixed build that is live now. It must be one that knows the pause.");
+    need(live, "The live app does not say which build it is. The holds stay.");
+    need(live!.slice(0, 7) === a.slice(0, 7), `The live app is build ${live!.slice(0, 7)}, not ${a.slice(0, 7)}. The holds stay.`);
+    return {
+      say: `Lift the hold on ${held.length} old favours. The live build is ${a.slice(0, 7)}. Payouts stay closed.`, type: `END UNDO ON ${a.slice(0, 7)}`,
+      apply: async () => {
+        need(parse<{ open?: unknown }>(await text(db, SERVER_PAYOUTS_KEY))?.open === false, "Payouts are not closed. Run close-all first.");
+        for (const id of held) await db.eval("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0", [`settle:lock:${id}`], [UNDO_HOLD]);
         return true;
       },
     };
   }
   if (cmd === "open-helpers") {
+    need(!(await undoHolds(db)).length, "An undo hold is on. Run end-undo after the fixed build is live.");
     const before = await text(db, SERVER_PAYOUTS_KEY);
     const n = Object.keys((await db.hgetall(WAITING_KEY)) ?? {}).length;
     return {
@@ -216,7 +291,8 @@ async function plan(args: string[], db: Store, chain: Chain): Promise<Change> {
     need(mine.length === 1 && WALLET.test(helper), "No single favour with a helper belongs to this escrow id.");
     need(!favour.settlementTx, "This favour already has a saved payment.");
     need(!row?.forwardRecipient || row.forwardRecipient === helper, "The saved helper is another person than the helper of this favour.");
-    need(await text(db, `settle:lock:${a}`) === "", "A payment run holds this favour now. Try again in 3 minutes.");
+    const lock = await text(db, `settle:lock:${a}`);
+    need(lock === "", lockReason(lock));
     const escrow = await chain.escrow(Number(a)), server = escrow.claimant.toLowerCase();
     const known = await explained(db, key, all);
     const name = `Favour ${a} "${(favour.description ?? "").slice(0, 40)}"`;
@@ -284,6 +360,7 @@ export async function run(argv: string[], db: Store, chain: Chain, out: (s: stri
     if (!await change.apply()) { out("The record changed while you were reading. Nothing changed. Run it again."); return 1; }
     out("Done. The state now:");
     await status(db, out);
+    if (change.after) out(change.after);
     return 0;
   } catch (err) {
     if (!(err instanceof Refused)) throw err;
@@ -341,6 +418,11 @@ function liveChain(): Chain {
         if (result.length < 1000) break;
       }
       return { sent: [...sent.values()], final, latest, pending };
+    },
+    async liveRevision() {
+      const reply = await fetch(LIVE, { cache: "no-store" });
+      const { revision } = await reply.json() as { revision?: unknown };
+      return typeof revision === "string" && /^[0-9a-f]{7,40}$/.test(revision) ? revision : null;
     },
     async nextNonce(address) {
       const [latest, pending] = await Promise.all((["latest", "pending"] as const).map((blockTag) =>

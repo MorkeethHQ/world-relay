@@ -126,6 +126,8 @@ const paid = () => txs.filter((t) => t.fn === "transfer" && t.ok && t.to === REC
 const row = async (k = ROW) => JSON.parse(String(await db.raw("GET", k) ?? "null"));
 const current = () => import("@/lib/escrow");
 const old = () => import("./fixtures/old-escrow-c56b9c2");
+/** The live release before this work. It respects the run lock and does not know the pause. */
+const undone = () => import("./fixtures/old-escrow-501160a");
 /** The dead process is gone and its 2 minute lock has run out. */
 const open = () => db.raw("SET", "payouts:server", '{"open":true}');
 const close = () => db.raw("SET", "payouts:server", '{"open":false}');
@@ -283,6 +285,46 @@ describe.skipIf(!HAS_REDIS)("the current worker", () => {
     const { releaseEscrow } = await current();
     await Promise.all(Array.from({ length: 50 }, () => releaseEscrow(ID, RECIPIENT)));
     expect(paid()).toBe(1);
+  });
+});
+
+describe.skipIf(!HAS_REDIS)("an undo to the release before this one", () => {
+  const FIXED = "abcdef1", RELEASED = { released: true, forwarded: false, forwardTx: null };
+  const states: Array<[string, () => Promise<unknown>]> = [
+    ["the reward is still in the escrow", async () => {}],
+    ["the reward is out and the transfer to the helper waits", () => db.raw("SET", ROW, JSON.stringify({ ...RELEASED, forwardRecipient: RECIPIENT }))],
+    ["an old row with no saved payment waits for a person", () => db.raw("SET", ROW, JSON.stringify(RELEASED))],
+  ];
+  const ops = async (line: string, typed: string) => {
+    const { run } = await import("../../scripts/payout-ops");
+    const store = { ...redis, scard: (k: string) => db.raw("SCARD", k), scan: (c: string | number, o: { match: string; count: number }) => db.raw("SCAN", c, "MATCH", o.match, "COUNT", o.count) };
+    return run(line.split(" "), store as never, { liveRevision: async () => FIXED } as never, () => {}, async () => typed);
+  };
+  const pause = async (make: () => Promise<unknown>) => {
+    await wipe(); txs = []; nonce = 0; escrowStatus = 1; await close();
+    await db.raw("SET", `task:${TASK}`, JSON.stringify({ id: TASK, claimant: RECIPIENT, bountyUsdc: 2, status: "completed", pendingRelease: true, onChainId: ID }));
+    await db.raw("SADD", "task_ids", TASK);
+    await make();
+  };
+  const oldRuns = async () => { const { releaseEscrow } = await undone(); for (let i = 0; i < 3; i++) await Promise.all(Array.from({ length: 5 }, () => releaseEscrow(ID, RECIPIENT))); };
+
+  it("U1 control: that build pays although payouts are closed", async () => {
+    for (const [name, make] of states) { await pause(make); await oldRuns(); expect([name, paid()]).toEqual([name, 1]); }
+  });
+  it("U2 after prepare-undo it pays nobody, and the fixed build pays once after end-undo", async () => {
+    for (const [name, make] of states) {
+      await pause(make);
+      expect([name, await ops("prepare-undo 501160a --apply", "PREPARE UNDO")]).toEqual([name, 0]);
+      await oldRuns();
+      expect([name, txs.length]).toEqual([name, 0]);
+      expect(await ops(`end-undo ${FIXED} --apply`, `END UNDO ON ${FIXED}`)).toBe(0);
+      const { releaseEscrow } = await current();
+      await releaseEscrow(ID, RECIPIENT);
+      expect([name, txs.length]).toEqual([name, 0]); // still closed
+      await open();
+      for (let i = 0; i < 4; i++) await releaseEscrow(ID, RECIPIENT);
+      expect([name, paid()]).toEqual([name, name.startsWith("an old row") ? 0 : 1]);
+    }
   });
 });
 

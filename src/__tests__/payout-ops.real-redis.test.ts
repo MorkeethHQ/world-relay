@@ -17,12 +17,13 @@ const store: Store = {
 };
 const SERVER = "0x" + "56".repeat(20), ESCROW = "0x" + "78".repeat(20), USDC = "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1", REWARD = BigInt(2_000_000);
 const AGAIN = "PAY 2 USDC TO 3434";
-let onChain: Record<string, Array<{ from: string; to: string; units: bigint }>> = {}, status = 2, sent: Sent[] = [], counts = { final: 1, latest: 1, pending: 1 }, down = false;
+let onChain: Record<string, Array<{ from: string; to: string; units: bigint }>> = {}, status = 2, sent: Sent[] = [], counts = { final: 1, latest: 1, pending: 1 }, down = false, live: string | null = "501160a0000";
 const chain: Chain = {
   finalTransfers: async (h) => onChain[h] ?? null,
   escrow: async () => ({ address: ESCROW, status, claimant: SERVER, bounty: REWARD, payout: REWARD }),
   history: async () => { if (down) throw new Error("explorer down"); return { sent, ...counts }; },
   nextNonce: async () => 41,
+  liveRevision: async () => live,
 };
 const hashOf = (n: number) => "0x" + String(n).padStart(64, "0");
 const pays = (nonce: number, to = HELPER, units = REWARD, ok = true): Sent => ({ nonce, hash: hashOf(nonce), ok, to: USDC, input: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to as Hex, units] }) });
@@ -38,7 +39,7 @@ beforeAll(async () => { if (HAS_REDIS) db = await startRedis(); });
 afterAll(async () => { if (HAS_REDIS) await db.stop(); });
 beforeEach(async () => {
   if (!HAS_REDIS) return;
-  await db.raw("FLUSHALL"); onChain = {}; status = 2; said = []; down = false; history(release(0));
+  await db.raw("FLUSHALL"); onChain = {}; status = 2; said = []; down = false; live = "501160a0000"; history(release(0));
   await db.raw("SET", "settle:7", JSON.stringify({ released: true, forwarded: false, forwardTx: "needs-person", lastForwardTx: null }));
   await db.raw("SET", "task:t7", JSON.stringify({ id: "t7", description: "fixture", claimant: HELPER, bountyUsdc: 2, onChainId: 7, pendingRelease: true }));
   await db.raw("SADD", "task_ids", "t7");
@@ -47,7 +48,7 @@ beforeEach(async () => {
 });
 
 describe.skipIf(!HAS_REDIS)("the operator script", () => {
-  const all = ["", "close-all", "open-helpers", `open-campaign ${CAMPAIGN} dpl_abc`, `first-nonce ${HELPER}`, `paid 7 ${HASH}`, `not-paid 7 ${HELPER}`, "checked bond:t1"];
+  const all = ["", "close-all", "open-helpers", `open-campaign ${CAMPAIGN} dpl_abc`, `first-nonce ${HELPER}`, `paid 7 ${HASH}`, `not-paid 7 ${HELPER}`, "checked bond:t1", "prepare-undo 501160a"];
   it("changes nothing without --apply, or when the typed line is wrong", async () => {
     onChain[HASH] = [{ from: SERVER, to: HELPER, units: REWARD }];
     const before = await dump();
@@ -147,6 +148,42 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
     const twice: Store = { ...store, eval: async (s, k, a) => { const x = await store.eval(s, k, a); if (k.length === 3 && first) { first = false; return store.eval(s, k, a); } return x; } };
     const code = await run(["open-helpers", "--apply"], twice, chain, (s) => said.push(s), async () => "OPEN 1 WAITING");
     expect([code, first, (await value("payouts:server")).open]).toEqual([0, false, true]);
+  });
+  it("prepare-undo closes payouts, holds every old favour, and only then names the rollback", async () => {
+    await db.raw("SET", "payouts:server", '{"open":true}');
+    await db.raw("SET", "settle:9", JSON.stringify({ released: true, forwarded: false, forwardTx: null }));
+    expect(await go("prepare-undo c56b9c2 --apply", "PREPARE UNDO")).toBe(1); // that build can pay twice
+    expect((await value("payouts:server")).open).toBe(true);
+
+    await db.raw("SET", "settle:lock:9", "1"); // a run is busy: its own end would remove a replaced lock
+    said = [];
+    expect(await go("prepare-undo 501160a --apply", "PREPARE UNDO")).toBe(1);
+    expect([(await value("payouts:server")).open, await db.raw("GET", "settle:lock:9"), said.join(" ").includes("DO NOT UNDO"), said.join(" ").includes("vercel")]).toEqual([false, "1", true, false]);
+
+    await db.raw("DEL", "settle:lock:9");
+    said = [];
+    expect(await go("prepare-undo 501160a --apply", "PREPARE UNDO")).toBe(0);
+    for (const id of [7, 8, 9]) expect([await db.raw("GET", `settle:lock:${id}`), await db.raw("TTL", `settle:lock:${id}`)]).toEqual(["undo-hold", -1]);
+    expect(said.join(" ")).toContain("vercel rollback");
+    expect((await value(`unlock:${CAMPAIGN}:writer`)).open).toBe(false);
+  });
+  it("keeps an undo hold visible, and lifts it only on the fixed build", async () => {
+    await go("prepare-undo 501160a --apply", "PREPARE UNDO");
+    said = []; await go("");
+    expect(said.join(" ")).toContain("UNDO HOLD ON: 2");
+    expect(await go("open-helpers --apply", "OPEN 1 WAITING")).toBe(1);
+    history(release(0));
+    said = []; expect(await go(`not-paid 7 ${HELPER} --apply`, "NOT PAID 7", AGAIN)).toBe(1);
+    expect(said.join(" ")).toContain("undo hold");
+    const lift = (build: string) => go(`end-undo ${build} --apply`, `END UNDO ON ${build.slice(0, 7)}`);
+    for (const [now, build] of [["501160a0000", "501160a"], ["501160a0000", "abcdef1"], [null, "abcdef1"], ["c56b9c20000", "abcdef1"]] as const) {
+      live = now;
+      expect([now, await lift(build), await db.raw("GET", "settle:lock:7")]).toEqual([now, 1, "undo-hold"]);
+    }
+    live = "abcdef1999";
+    await db.raw("SET", "settle:lock:8", "1"); // a run's own lock is not ours to remove
+    expect(await lift("abcdef1")).toBe(0);
+    expect([await db.raw("GET", "settle:lock:7"), await db.raw("GET", "settle:lock:8"), (await value("payouts:server")).open]).toEqual([null, "1", false]);
   });
   it("saves the first transaction number once and never resets it", async () => {
     await go(`first-nonce ${HELPER} --apply`, "SAVE 41");
