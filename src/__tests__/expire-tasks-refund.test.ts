@@ -19,9 +19,10 @@ vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
     set: async (_: string, row: string) => { state.stored = JSON.parse(row); },
     hget: async (_: string, ref: string) => (ref === state.parked ? "{}" : null),
+    hdel: async () => 0,
   }),
 }));
-vi.mock("@/app/api/escrow-v2/v4", () => ({ refundExpiredV4: async () => ({ txHash: "confirmed-mock" }) }));
+vi.mock("@/app/api/escrow-v2/v4", () => ({ refundExpiredV4: async (_: unknown, o?: { bookOnly?: boolean }) => (o?.bookOnly ? null : { txHash: "confirmed-mock" }) }));
 vi.mock("@/lib/escrow", () => ({ refundEscrow: vi.fn() }));
 vi.mock("@/lib/sse", () => ({ broadcastEvent: vi.fn() }));
 vi.mock("@/lib/notifications", () => ({ notifyClaimReminder: vi.fn() }));

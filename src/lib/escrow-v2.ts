@@ -483,11 +483,13 @@ export async function findEscrowV2EventTx(
  * Server-executed refund sweep for an expired escrow. refund() is
  * anyone-callable by design and ALWAYS pays the bound funder, so running it
  * from the relayer key grants that key no power over destinations. Uses the
- * same server key that already pays gas for ops crons.
+ * same server key that already pays gas for ops crons. bookOnly finds a refund
+ * that is already on chain and never sends one.
  */
 export async function refundExpiredEscrowV2(
   appTaskId: string,
-  contractAddress?: `0x${string}`
+  contractAddress?: `0x${string}`,
+  { bookOnly = false } = {},
 ): Promise<{ txHash: string } | null> {
   if (!contractAddress && !escrowV2Enabled()) return null;
   const address = contractAddress ?? escrowV2Address();
@@ -504,7 +506,7 @@ export async function refundExpiredEscrowV2(
     const txHash = await findEscrowV2EventTx(appTaskId, ESCROW_V2_EVENT_REFUNDED, address);
     return txHash && await verifyEscrowV2Receipt(txHash, ESCROW_V2_EVENT_REFUNDED, appTaskId, address) ? { txHash } : null;
   }
-  if (!rec || rec.status !== EscrowV2Status.Funded) return null;
+  if (bookOnly || !rec || rec.status !== EscrowV2Status.Funded) return null;
   if (!await refundRetryReady(attempt, (hash) => publicClient().getTransactionReceipt({ hash }))) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
 

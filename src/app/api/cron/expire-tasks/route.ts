@@ -1,4 +1,5 @@
 import { parkedPayout } from "@/lib/server-payouts";
+import { endWaitAfterReturn, tellPosterReturned } from "@/lib/money-returned";
 import { NextRequest, NextResponse } from "next/server";
 import { expireOpenTask, listTasks, markEscrowV2Refunded } from "@/lib/store";
 import { getRedis } from "@/lib/redis";
@@ -67,36 +68,36 @@ export async function GET(req: NextRequest) {
     // weeks past the confirm-grace window. refund() is anyone-callable on the
     // contract and ALWAYS pays the bound funder, so the relayer key gains no
     // power here. The intake switch does not disable a bound refund.
+    const refundableFrom = new Date(task.deadline).getTime() + ESCROW_V2_CONFIRM_GRACE_S * 1000;
+    // An approved payment that only our own pause holds is not abandoned, so
+    // nothing is sent back for it. The poster can still take the money back with
+    // their own refund button, so a refund that is already on chain is saved, and
+    // without the wait. A list that cannot be read stops the sending only.
+    const held = task.rewardType === "usdc-v2" && !task.settlementTx && !task.escrowV2RefundTx && now > refundableFrom
+      ? await parkedPayout(`pots:${task.id}`).then(Boolean, () => null) : false;
     if (
       task.rewardType === "usdc-v2" &&
       !task.settlementTx &&
       !task.escrowV2RefundTx &&
-      now > new Date(task.deadline).getTime() + ESCROW_V2_CONFIRM_GRACE_S * 1000 + FOURTEEN_DAYS &&
-      // An approved payment that only our own pause holds is not abandoned. The
-      // poster can still take the money back with their own refund button.
-      !await parkedPayout(`pots:${task.id}`).catch(() => true)
+      now > refundableFrom + (held ? 0 : FOURTEEN_DAYS)
     ) {
+      const bookOnly = held !== false;
       // Version 4 (FavourPots) tasks refund on their own contract; V2_1 tasks keep the V2_1 call.
       const target = await refundTarget(task).catch((err) => {
         console.error(`[Cron] escrow binding could not be recovered for task ${task.id}:`, err);
         return null;
       });
       const swept = target && await (target.escrowV2Version === FAVOUR_POTS_VERSION
-        ? refundExpiredV4(target)
-        : refundExpiredEscrowV2(target.id, target.escrowV2Address as `0x${string}`)
+        ? refundExpiredV4(target, { bookOnly })
+        : refundExpiredEscrowV2(target.id, target.escrowV2Address as `0x${string}`, { bookOnly })
       ).catch((err) => {
         console.error(`[Cron] escrow-v2 refund sweep failed for task ${task.id}:`, err);
         return null;
       });
       if (target && swept && await markEscrowV2Refunded(target, swept.txHash)) {
         sweptV2.push(task.id);
-        addNotification({
-          userId: task.poster,
-          type: "task_expired",
-          title: "Escrow refunded",
-          body: `"${task.description.slice(0, 40)}..." was never settled. $${task.bountyUsdc} USDC returned to your wallet.`,
-          taskId: task.id,
-        }).catch(console.error);
+        await tellPosterReturned(task);
+        await endWaitAfterReturn(task);
         continue;
       }
     }

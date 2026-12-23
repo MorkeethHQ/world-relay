@@ -43,6 +43,7 @@ import type { Task } from "@/lib/types";
 import { listForPerson, NEEDS_PERSON_SET } from "@/lib/needs-person";
 import { PAYOUT_WAITING_TEXT } from "@/lib/payout-waiting-text";
 import { getRedis } from "@/lib/redis";
+import { endWaitAfterReturn, tellPosterReturned } from "@/lib/money-returned";
 import { parkPayout, serverPayoutsOpen, unparkPayout } from "@/lib/server-payouts";
 
 /**
@@ -351,13 +352,8 @@ export async function handleV4(
       const updated = await markEscrowV2Refunded(task, confirmed);
       if (!updated) return NextResponse.json({ refunded: false });
       trackEvent("favour_pots_refunded", { taskId: task.id, bounty: task.bountyUsdc }).catch(() => {});
-      addNotification({
-        userId: task.poster,
-        type: "flagged",
-        title: "Escrow refunded",
-        body: `$${task.bountyUsdc} USDC returned to your wallet for "${task.description.slice(0, 40)}...".`,
-        taskId: task.id,
-      }).catch(console.error);
+      await tellPosterReturned(task);
+      await endWaitAfterReturn(task);
       return NextResponse.json({ refunded: !!updated });
     }
 
@@ -369,6 +365,7 @@ export async function handleV4(
       const result = await refundExpiredV4(task);
       if (!result) return NextResponse.json({ refunded: false, txHash: null });
       const saved = await markEscrowV2Refunded(task, result.txHash);
+      if (saved) await endWaitAfterReturn(task);
       return NextResponse.json({ refunded: !!saved, txHash: saved ? result.txHash : null });
     }
 
@@ -400,10 +397,8 @@ export async function reconcileV4Release(task: Task, txHash?: string, withdrawFe
 export async function payWaitingRelease(taskId: string, proofSubmissionId: unknown): Promise<boolean> {
   const ref = `pots:${taskId}`;
   const task = await getTask(taskId);
-  if (task?.settlementTx || task?.escrowV2RefundTx) {
-    await unparkPayout(ref);
-    return !!task.settlementTx;
-  }
+  if (task?.settlementTx) { await unparkPayout(ref); return true; }
+  if (task?.escrowV2RefundTx) { await endWaitAfterReturn(task); return false; }
   const id = task && idFor(task);
   const rec = task && id ? await getFavourRecord(id, addressFor(task)) : null;
   if (task && id && !rec) return false; // the chain could not be read: keep it waiting
@@ -415,6 +410,12 @@ export async function payWaitingRelease(taskId: string, proofSubmissionId: unkno
       await getRedis()?.srem(NEEDS_PERSON_SET, `release:${taskId}`);
     }
     return booked;
+  }
+  if (task && rec?.status === FavourStatus.Refunded) {
+    const refund = await refundExpiredV4(task, { bookOnly: true });
+    if (refund && await markEscrowV2Refunded(task, refund.txHash)) await tellPosterReturned(task);
+    await endWaitAfterReturn(task);
+    return false;
   }
   const locked = task && rec?.status === FavourStatus.Funded && matchesRefundDeposit(task, rec) &&
     typeof proofSubmissionId === "string" && proofSubmissionId === task.proofSubmissionId
@@ -431,8 +432,9 @@ export async function payWaitingRelease(taskId: string, proofSubmissionId: unkno
   return !!await bookRelease(locked, hash, id, rec.amount, rec.feeBps, true);
 }
 
-/** Cron sweep for a pinned version-4 task: refunds to the funder after the deadline. */
-export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | null> {
+/** Cron sweep for a pinned version-4 task: refunds to the funder after the deadline.
+ *  bookOnly finds a refund that is already on chain and never sends one. */
+export async function refundExpiredV4(task: Task, { bookOnly = false } = {}): Promise<{ txHash: string } | null> {
   const id = idFor(task);
   if (!id || task.escrowV2Version !== FAVOUR_POTS_VERSION || !isWallet(task.escrowV2Address)) return null;
   const address = task.escrowV2Address;
@@ -448,7 +450,7 @@ export async function refundExpiredV4(task: Task): Promise<{ txHash: string } | 
     const txHash = await findPotsEventTx(EVENT_FAVOUR_REFUNDED, id, address);
     return txHash && await verifyPotsReceipt(txHash, EVENT_FAVOUR_REFUNDED, id, address) ? { txHash } : null;
   }
-  if (!rec || rec.status !== FavourStatus.Funded) return null;
+  if (bookOnly || !rec || rec.status !== FavourStatus.Funded) return null;
   if (!await favourRefundRetryReady(attempt)) return null;
   if (BigInt(Math.floor(Date.now() / 1000)) <= rec.deadline) return null;
   let reservation: string | null = null;

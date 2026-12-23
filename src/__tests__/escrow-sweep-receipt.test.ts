@@ -203,3 +203,17 @@ it("finds a confirmed historical refund outside the recent scan", async () => {
   expect(await refundExpiredEscrowV2(taskId, address)).toEqual({ txHash: hash });
   expect(chain.sendRawTransaction).not.toHaveBeenCalled();
 });
+
+it("book only: finds a refund that is on chain and never sends one", async () => {
+  const address = escrowV2Address();
+  expect(await refundExpiredEscrowV2(taskId, address, { bookOnly: true })).toBeNull();
+  expect(chain.sendRawTransaction).not.toHaveBeenCalled();
+  saved.clear();
+  chain.readContract.mockResolvedValue({ status: 3, deadline: BigInt("1") });
+  chain.getBlockNumber.mockResolvedValue(BigInt(50));
+  const log = { transactionHash: hash, address, topics: [ESCROW_V2_EVENT_REFUNDED, escrowV2TaskId(taskId)] };
+  chain.getLogs.mockResolvedValue([log]);
+  chain.getTransactionReceipt.mockResolvedValue({ transactionHash: hash, status: "success", logs: [log] });
+  expect(await refundExpiredEscrowV2(taskId, address, { bookOnly: true })).toEqual({ txHash: hash });
+  expect(chain.sendRawTransaction).not.toHaveBeenCalled();
+});

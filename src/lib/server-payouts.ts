@@ -54,10 +54,11 @@ export async function parkPayout(ref: string, data: Record<string, unknown> = {}
   }
 }
 
-/** Never throws. A field left behind is harmless: each path checks its own record before paying. */
-export async function unparkPayout(ref: string): Promise<void> {
-  try { await getRedis()?.hdel(WAITING_KEY, ref); }
-  catch (err) { console.error(`[Payouts] could not clear waiting payout ${ref}:`, err); }
+/** True if this call took it off the list. Never throws. A field left behind is
+ *  harmless: each path checks its own record before paying. */
+export async function unparkPayout(ref: string): Promise<boolean> {
+  try { return Number(await getRedis()?.hdel(WAITING_KEY, ref)) > 0; }
+  catch (err) { console.error(`[Payouts] could not clear waiting payout ${ref}:`, err); return false; }
 }
 
 export async function parkedPayout<T>(ref: string): Promise<T | null> {
