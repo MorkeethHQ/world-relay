@@ -320,6 +320,43 @@ describe.skipIf(!HAS_REDIS)("the direct payment script", () => {
   });
 });
 
+describe.skipIf(!HAS_REDIS)("unknown results reach the list for a person", () => {
+  const listed = async () => (await db.raw("SMEMBERS", "settle:needs-person") as string[]).sort();
+  it("L1 an old row whose saved number the chain does not show", async () => {
+    await db.raw("SET", ROW, JSON.stringify({ released: true, forwarded: false, forwardTx: "0x" + "9".repeat(64) }));
+    await (await current()).releaseEscrow(ID, RECIPIENT);
+    expect([paid(), await listed()]).toEqual([0, [String(ID)]]);
+  });
+  it("L2 a release that landed before its record was saved", async () => {
+    escrowStatus = 2;
+    await (await current()).releaseEscrow(ID, RECIPIENT);
+    expect([paid(), await listed()]).toEqual([0, [String(ID)]]);
+  });
+  it("L3 a bond with an unknown result, and a confirmed bond leaves the list", async () => {
+    vi.resetModules();
+    const { assertTaskCompletion } = await import("@/lib/uma-oracle");
+    loseReply = true;
+    await assertTaskCompletion("lost", "x", RECIPIENT);
+    expect(await assertTaskCompletion("fine", "x", RECIPIENT)).not.toBeNull();
+    expect(await listed()).toEqual(["bond:lost"]);
+  });
+  it("L4 a payment that confirms later leaves the list by itself", async () => {
+    const { releaseEscrow } = await current();
+    const real = chain.waitForTransactionReceipt, look = chain.getTransactionReceipt;
+    let hide = true;
+    chain.waitForTransactionReceipt = async (a) => { if (txs.at(-1)?.fn === "transfer") throw new Error("timeout"); return real(a); };
+    chain.getTransactionReceipt = async (a) => { if (hide) throw new Error("not found"); return look(a); };
+    try {
+      await releaseEscrow(ID, RECIPIENT);
+      await releaseEscrow(ID, RECIPIENT);
+      expect(await listed()).toEqual([String(ID)]);
+      hide = false;
+      await releaseEscrow(ID, RECIPIENT);
+      expect([paid(), await listed()]).toEqual([1, []]);
+    } finally { chain.waitForTransactionReceipt = real; chain.getTransactionReceipt = look; }
+  });
+});
+
 describe.skipIf(!HAS_REDIS)("the dispute bond", () => {
   const bonds = () => txs.filter((t) => t.fn === "assertTruth").length;
   it("B1 a lost reply, a repeat and ten calls at once post one bond", async () => {

@@ -2,6 +2,7 @@ import { createWalletClient, createPublicClient, http, parseUnits, formatUnits, 
 import { privateKeyToAccount } from "viem/accounts";
 import { worldchain } from "viem/chains";
 import { getRedis } from "./redis";
+import { listForPerson, NEEDS_PERSON_SET } from "./needs-person";
 import { custodyClosed } from "./custody";
 
 const RPC_URL = "https://worldchain-mainnet.g.alchemy.com/public";
@@ -279,7 +280,6 @@ const USDC_TRANSFER_ABI = [{
 // listed for a person. The older builds stop on this marker too, because it
 // never resolves to a receipt.
 export const FORWARD_NEEDS_PERSON = "needs-person";
-export const NEEDS_PERSON_SET = "settle:needs-person";
 
 async function holdForPerson(redis: NonNullable<ReturnType<typeof getRedis>>, onChainId: number): Promise<void> {
   await redis.eval(`
@@ -345,6 +345,8 @@ async function forwardPayout(
           keccak256(prior.forwardBytes) === prior.forwardTx) {
         await wallet.client.sendRawTransaction({ serializedTransaction: prior.forwardBytes }).catch(() => null);
       }
+      // It leaves the list by itself if a later run finds the receipt.
+      await listForPerson(redis, String(onChainId), "a saved transfer has no receipt");
       return null;
     }
   }
@@ -456,6 +458,7 @@ async function finishLegacyRelease(
         }
       }
       await wallet.client.sendRawTransaction({ serializedTransaction: attempt.bytes }).catch(() => null);
+      await listForPerson(redis, String(onChainId), "a saved release has no receipt");
       return null;
     }
   }
@@ -528,6 +531,8 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
 
     // Task must be Open or Claimed to proceed
     if (onChainTask.status !== 0 && onChainTask.status !== 1) {
+      // The escrow already closed and no record here says who got the money.
+      await listForPerson(redis, String(onChainId), "the escrow is closed on chain with no saved release");
       return null;
     }
 

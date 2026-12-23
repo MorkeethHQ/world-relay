@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listTasks, markSettled } from "@/lib/store";
-import { NEEDS_PERSON_SET, releaseEscrow } from "@/lib/escrow";
+import { releaseEscrow } from "@/lib/escrow";
+import { NEEDS_PERSON_SET } from "@/lib/needs-person";
 import { getRedis } from "@/lib/redis";
 import { broadcastEvent } from "@/lib/sse";
 import { notifyPaymentReleased } from "@/lib/notifications";

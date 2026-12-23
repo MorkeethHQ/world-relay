@@ -2,6 +2,7 @@ import { createWalletClient, createPublicClient, http, encodeFunctionData, parse
 import { privateKeyToAccount } from "viem/accounts";
 import { worldchain } from "viem/chains";
 import { getRedis } from "./redis";
+import { NEEDS_PERSON_SET, reserveOneSend } from "./needs-person";
 
 const RPC_URL = "https://worldchain-mainnet.g.alchemy.com/public";
 
@@ -121,8 +122,8 @@ export async function assertTaskCompletion(
   try {
     // One bond per favour, reserved before sending. A failed or lost send stays
     // reserved: the bond may be out, so a person decides, not a retry.
-    const reserved = await getRedis()?.set(`uma:attempt:${taskId}`, new Date().toISOString(), { nx: true });
-    if (!reserved) return null;
+    const redis = getRedis();
+    if (!redis || !await reserveOneSend(redis, `uma:attempt:${taskId}`, `bond:${taskId}`)) return null;
 
     const pub = getPublicClient();
     const claim = new TextEncoder().encode(
@@ -147,6 +148,7 @@ export async function assertTaskCompletion(
     });
 
     const receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") return null;
 
     // Extract assertionId from logs (first topic of AssertionMade event)
     const assertionId = receipt.logs[0]?.topics?.[1] || hash;
@@ -162,10 +164,8 @@ export async function assertTaskCompletion(
       createdAt: new Date().toISOString(),
     };
 
-    const redis = getRedis();
-    if (redis) {
-      await redis.set(`uma:${taskId}`, JSON.stringify(state));
-    }
+    await redis.set(`uma:${taskId}`, JSON.stringify(state));
+    await redis.srem(NEEDS_PERSON_SET, `bond:${taskId}`);
 
     return { assertionId: assertionId as string, txHash: hash };
   } catch (err) {
