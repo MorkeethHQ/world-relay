@@ -1,4 +1,3 @@
-import { PAYOUT_WAITING_TEXT } from "./payout-waiting-text";
 import { serverPayoutsOpen } from "./server-payouts";
 
 const NOTIFICATION_API = "https://developer.worldcoin.org/api/v2/minikit/send-notification";
@@ -69,9 +68,10 @@ export async function notifyVerified(
   rewardType: "points" | "usdc" | "usdc-v2" = "usdc"
 ): Promise<void> {
   const isPoints = rewardType === "points";
-  // "usdc" is the rail the server pays, so the server payout pause holds it.
+  // "usdc" is the rail the server pays. This goes out before the payment is
+  // tried, so while payouts are closed it promises nothing about the money.
   if (rewardType === "usdc" && !await serverPayoutsOpen()) {
-    await sendNotification([claimantAddress], "Proof accepted", PAYOUT_WAITING_TEXT, "/");
+    await sendNotification([claimantAddress], "Proof accepted", "Your proof was accepted.", "/");
     return;
   }
   await sendNotification(
