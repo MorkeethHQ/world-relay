@@ -28,7 +28,8 @@ vi.mock("@/app/api/escrow-v2/v4", () => ({
   payWaitingRelease: fixtures.waitingRelease,
 }));
 vi.mock("@/lib/server-payouts", () => ({
-  serverPayoutsOpen: async (ref?: string) => fixtures.pause.open || (!!ref && ref === fixtures.pause.only),
+  serverPayoutsOpen: async () => fixtures.pause.open,
+  openedPayment: async () => fixtures.pause.only || null,
   waitingPayouts: async () => ({ "pots:held": { proofSubmissionId: "proof" }, "don:4": { verified: true }, "escrow:9": {} }),
 }));
 vi.mock("@/lib/campaign-unlock", () => ({ retryPendingUnlocks: async () => ({ retried: 0, settled: 0 }) }));

@@ -17,10 +17,11 @@ const store: Store = {
 };
 const signer = privateKeyToAccount(("0x" + "12".repeat(32)) as Hex), SERVER = signer.address.toLowerCase(), ESCROW = "0x" + "78".repeat(20), USDC = "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1", REWARD = BigInt(2_000_000);
 const AGAIN = "NO OTHER WALLET PAID, PAY 2 USDC TO 3434";
-let onChain: Record<string, Array<{ from: string; to: string; units: bigint }>> = {}, status = 2, sent: Sent[] = [], counts = { final: 1, latest: 1, pending: 1 }, down = false, live: string | null = "501160a0000";
+let onChain: Record<string, Array<{ from: string; to: string; units: bigint }>> = {}, status = 2, sent: Sent[] = [], counts = { final: 1, latest: 1, pending: 1 }, down = false, live: string | null = "501160a0000", funded = true;
 const chain: Chain = {
   finalTransfers: async (h) => onChain[h] ?? null,
   escrow: async () => ({ address: ESCROW, status, claimant: SERVER, bounty: REWARD, payout: REWARD }),
+  pots: async () => ({ amount: REWARD, payout: BigInt(1_950_000), funded }),
   history: async () => { if (down) throw new Error("explorer down"); return { sent, ...counts }; },
   nextNonce: async () => 41,
   liveRevision: async () => live,
@@ -40,7 +41,7 @@ beforeAll(async () => { if (HAS_REDIS) db = await startRedis(); });
 afterAll(async () => { if (HAS_REDIS) await db.stop(); });
 beforeEach(async () => {
   if (!HAS_REDIS) return;
-  await db.raw("FLUSHALL"); onChain = {}; status = 2; said = []; down = false; live = "501160a0000"; history(release(0));
+  await db.raw("FLUSHALL"); onChain = {}; status = 2; said = []; down = false; live = "501160a0000"; funded = true; history(release(0));
   await db.raw("SET", "settle:7", JSON.stringify({ released: true, forwarded: false, forwardTx: "needs-person", lastForwardTx: null }));
   await db.raw("SET", "task:t7", JSON.stringify({ id: "t7", description: "fixture", claimant: HELPER, bountyUsdc: 2, onChainId: 7, pendingRelease: true }));
   await db.raw("SADD", "task_ids", "t7");
@@ -245,18 +246,42 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
   it("counts a payment that two favours share, and shows it to a person too", async () => {
     // The hourly job asks for both favours, and the escrow pays once.
     for (const first of [{ onChainId: 8 }, { onChainId: 8, settlementTx: HASH }, { onChainId: 8, pendingRelease: false }]) {
-      await favour("a0", first); said = [];
-      expect([await go("open-helpers --apply", "OPEN 0 PAYMENTS"), said.join("\n").includes("up to 1:")]).toEqual([1, true]);
-      said = []; await go("");
+      await favour("a0", first); said = []; await go("");
       const text = said.join("\n"), person = text.slice(text.indexOf("For a person"));
       expect([text.includes("Goes out when payouts open: up to 1\n  escrow:8"), person.includes("escrow:8"), person.includes("2 favours have this escrow")]).toEqual([true, true, true]);
+      const before = await dump(); said = []; // nobody can say here which helper would be paid
+      expect([await go("open-helpers --apply", "OPEN 1 PAYMENTS"), await go("open-one escrow:8 --apply", "OPEN ONLY escrow:8"), await dump() === before, said.filter((x) => x.includes("An agent must solve that first")).length]).toEqual([1, 1, true, 2]);
     }
+  });
+  it("open-one shows the favour, the person, the address and the amount of the record it opens", async () => {
+    await db.raw("SET", `verified:${HELPER}`, JSON.stringify({ nullifier: "0xperson", verificationLevel: "orb" }));
+    said = []; await go("open-one escrow:8");
+    const text = said.join("\n");
+    expect([text.includes('"Water the plants" (t8)'), text.includes(HELPER), /World ID person: mark [0-9a-f]{8}/.test(text), text.includes("0xperson"), text.includes("Amount: 2 USDC")]).toEqual([true, true, true, false, true]);
+    await db.raw("SET", `verified:${HELPER}`, JSON.stringify({ nullifier: HELPER.toUpperCase().replace("0X", "0x") }));
+    said = []; await go("open-one escrow:8");
+    expect(said.join("\n")).toContain("none on record"); // a wallet that stands for itself is no person
+
+    await favour("a15", {}); await db.raw("HSET", "payouts:waiting", "pots:a15", "{}", "don:3", '{"verified":true}'); await favour("a16", { donOnChainId: 3 });
+    expect(await go("open-one don:3 --apply", "OPEN ONLY don:3")).toBe(1);
+    funded = false; expect(await go("open-one pots:a15 --apply", "OPEN ONLY pots:a15")).toBe(1);
+    funded = true; said = []; expect(await go("open-one pots:a15 --apply", "OPEN ONLY pots:a15")).toBe(0);
+    expect([said.join("\n").includes("Amount: 1.95 USDC"), (await value("payouts:server")).units]).toEqual([true, "2000000"]);
+  });
+  it("open-one opens nothing when the record changes while the person reads, and says so when it changes later", async () => {
+    const change = () => favour("t8", { onChainId: 8, claimant: SERVER });
+    expect(await run(["open-one", "escrow:8", "--apply"], store, chain, (s) => said.push(s), async () => { await change(); return "OPEN ONLY escrow:8"; })).toBe(1);
+    expect(await db.raw("GET", "payouts:server")).toBeNull();
+    expect(await go("open-one escrow:8 --apply", "OPEN ONLY escrow:8")).toBe(0);
+    said = []; await go(""); expect(said.join(" ")).not.toContain("record changed");
+    await favour("t8", { onChainId: 8 });
+    said = []; await go(""); expect(said.join(" ")).toContain("record changed");
   });
   it("opens for one favour, and for all only when that one is paid", async () => {
     await favour("a10", { onChainId: 10 });
     for (const ref of ["escrow:7", "escrow:99", "bond:t1", "8"]) expect([ref, await go(`open-one ${ref} --apply`, `OPEN ONLY ${ref}`)]).toEqual([ref, 1]);
     expect(await go("open-one escrow:8 --apply", "OPEN ONLY escrow:8")).toBe(0);
-    expect(await value("payouts:server")).toEqual({ open: false, only: "escrow:8" }); // an older build reads this as closed
+    expect(await value("payouts:server")).toMatchObject({ open: false, only: "escrow:8", task: "t8", to: HELPER, units: "2000000" }); // an older build reads this as closed
     expect(said.join(" ")).toContain("OPEN FOR ONE: escrow:8");
     expect(await go("open-helpers --apply", "OPEN 2 PAYMENTS")).toBe(1);
     await favour("t8", { onChainId: 8, pendingRelease: false, settlementTx: HASH });

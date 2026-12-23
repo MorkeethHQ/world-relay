@@ -308,14 +308,14 @@ export async function handleV4(
       const locked = await lockPaymentClaim(task.id, decidedFrom(task), task);
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       // Paused: the approval is saved and the hourly job sends it once payouts open.
-      if (!await serverPayoutsOpen(`pots:${task.id}`)) {
+      if (!await serverPayoutsOpen({ ref: `pots:${task.id}`, to: locked.claimant, units: rec.amount })) {
         if (!await parkPayout(`pots:${task.id}`, { proofSubmissionId: task.proofSubmissionId })) {
           return NextResponse.json({ released: false, error: "Payouts are paused and this one could not be saved. Try again." }, { status: 503 });
         }
         addNotification({ userId: locked.claimant, type: "verified", title: "Payment waiting", body: PAYOUT_WAITING_TEXT, taskId: task.id }).catch(console.error);
         return NextResponse.json({ released: false, waiting: true, message: "Payouts are paused. This payment is listed and goes out once when they open." }, { status: 202 });
       }
-      const hash = await serverReleaseFavour(id, locked.claimant, address, `pots:${task.id}`);
+      const hash = await serverReleaseFavour(id, locked.claimant, address, { ref: `pots:${task.id}`, units: rec.amount });
       await unparkPayout(`pots:${task.id}`);
       const updated = await bookRelease(locked, hash, id, rec.amount, rec.feeBps, true);
       return NextResponse.json({ released: !!updated, txHash: hash }, { status: updated ? 200 : 409 });
@@ -427,7 +427,7 @@ export async function payWaitingRelease(taskId: string, proofSubmissionId: unkno
     return false;
   }
   // If this throws, the payment stays listed and the next run reads the chain first.
-  const hash = await serverReleaseFavour(id, locked.claimant, addressFor(locked), ref);
+  const hash = await serverReleaseFavour(id, locked.claimant, addressFor(locked), { ref, units: rec.amount });
   await unparkPayout(ref);
   return !!await bookRelease(locked, hash, id, rec.amount, rec.feeBps, true);
 }

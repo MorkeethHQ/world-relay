@@ -237,6 +237,8 @@ type SettlementState = {
   forwardBytes?: `0x${string}`;
   forwardSigner?: string;
   forwardRecipient?: string;
+  /** The amount inside forwardBytes. */
+  forwardUnits?: string;
 };
 
 function isValidRecipient(addr?: string | null): boolean {
@@ -347,7 +349,7 @@ async function forwardPayout(
     } catch {
       // Only rebroadcast the identical, already reserved transaction, and not
       // while payouts are paused: a stop before the first send looks the same.
-      if (!await serverPayoutsOpen(`escrow:${onChainId}`)) {
+      if (!await serverPayoutsOpen({ ref: `escrow:${onChainId}`, to: recipient, units: prior.forwardUnits ?? "unknown" })) {
         if (prior.forwardBytes) await parkPayout(`escrow:${onChainId}`);
       } else if (prior.forwardBytes && prior.forwardSigner === wallet.account.address.toLowerCase() &&
           keccak256(prior.forwardBytes) === prior.forwardTx) {
@@ -366,7 +368,7 @@ async function forwardPayout(
     await holdForPerson(redis, onChainId);
     return null;
   }
-  if (!await serverPayoutsOpen(`escrow:${onChainId}`)) {
+  if (!await serverPayoutsOpen({ ref: `escrow:${onChainId}`, to: recipient })) {
     await parkPayout(`escrow:${onChainId}`);
     return null;
   }
@@ -389,12 +391,13 @@ async function forwardPayout(
     const transferHash = keccak256(serializedTransaction);
     const reserved: SettlementState = {
       released: true, forwarded: false, forwardTx: transferHash, forwardBytes: serializedTransaction,
-      forwardSigner: wallet.account.address.toLowerCase(), forwardRecipient: recipient.toLowerCase(),
+      forwardSigner: wallet.account.address.toLowerCase(), forwardRecipient: recipient.toLowerCase(), forwardUnits: payout.toString(),
     };
     // The pause is read in the write that reserves the transfer. Closing it
     // before this write stops the payment. Closing it after lets this one finish.
+    // Opened for one, the favour, the person, the wallet and the amount are read here too.
     const locked = await redis.eval(PAYOUTS_OPEN_LUA + `
-      if not payoutsOpen(KEYS[2], ARGV[3]) then return -1 end
+      if not payoutsOpen(KEYS[2], ARGV[3], ARGV[4], ARGV[5]) then return -1 end
       local raw = redis.call('GET', KEYS[1])
       if not raw then return 0 end
       local row = cjson.decode(raw)
@@ -403,7 +406,7 @@ async function forwardPayout(
       if not row.released or row.forwarded or hash ~= ARGV[1] then return 0 end
       redis.call('SET', KEYS[1], ARGV[2])
       return 1
-    `, [key, SERVER_PAYOUTS_KEY], [prior.forwardTx ?? "", JSON.stringify(reserved), `escrow:${onChainId}`]);
+    `, [key, SERVER_PAYOUTS_KEY], [prior.forwardTx ?? "", JSON.stringify(reserved), `escrow:${onChainId}`, recipient, payout.toString()]);
     if (locked === -1) await parkPayout(`escrow:${onChainId}`);
     if (locked !== 1) return null;
     await wallet.client.sendRawTransaction({ serializedTransaction });
@@ -473,7 +476,7 @@ async function finishLegacyRelease(
           return null;
         }
       }
-      if (await serverPayoutsOpen(`escrow:${onChainId}`)) await wallet.client.sendRawTransaction({ serializedTransaction: attempt.bytes }).catch(() => null);
+      if (await serverPayoutsOpen({ ref: `escrow:${onChainId}`, to: recipient })) await wallet.client.sendRawTransaction({ serializedTransaction: attempt.bytes }).catch(() => null);
       else await parkPayout(`escrow:${onChainId}`);
       await listForPerson(redis, String(onChainId), "a saved release has no receipt");
       return null;
@@ -578,7 +581,7 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
       return null;
     }
 
-    if (!await serverPayoutsOpen(`escrow:${onChainId}`)) {
+    if (!await serverPayoutsOpen({ ref: `escrow:${onChainId}`, to: recipient })) {
       await parkPayout(`escrow:${onChainId}`);
       return null;
     }
@@ -936,7 +939,7 @@ export async function resolveDon(donOnChainId: number, verified: boolean): Promi
     const ref = `don:${donOnChainId}`;
     if (!await parkPayout(ref, { verified })) return null;
     if ((await parkedPayout<{ verified: boolean }>(ref))?.verified !== verified) return null;
-    if (!await serverPayoutsOpen(ref)) return null;
+    if (!await serverPayoutsOpen()) return null; // the bet contract names who is paid, so a bet is never opened alone
     const pub = getPublicClient();
     const bet = await pub.readContract({ address: DON_ADDRESS, abi: DON_RESOLVE_ABI, functionName: "tasks", args: [BigInt(donOnChainId)] });
     if (bet[6] !== DON_STAKED) {

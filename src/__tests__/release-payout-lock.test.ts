@@ -107,12 +107,11 @@ it("undo runs prepare-undo first, then names the exact deployment", () => {
   go([lock], "publish lock\n");
   const r = go(["--undo"], "PREPARE UNDO\n");
   expect([r.code, changes(r.calls)]).toEqual([0, [`ops scripts/payout-ops.ts prepare-undo ${old} dpl_live --apply`, "vercel rollback dpl_live --scope team_fixture --yes"]]);
-  expect(go(["--undo"], "PREPARE UNDO\n").out).toContain("live already");
 });
 it("undo rolls nothing back when prepare-undo stops, or when another version is live", () => {
   go([lock], "publish lock\n");
   file("busy", "1");
-  expect([go(["--undo"], "PREPARE UNDO\n"), go(["--undo"], "no\n")].map((r) => [r.code, r.calls.some((c) => c.includes("rollback")), r.out.includes("nothing was rolled back")])).toEqual([[1, false, true], [1, false, true]]);
+  expect([go(["--undo"], "PREPARE UNDO\n"), go(["--undo"], "no\n")].map((r) => [r.code, r.calls.some((c) => c.includes("rollback")), /nothing was rolled back/i.test(r.out)])).toEqual([[1, false, true], [1, false, true]]);
   file("busy", "0"); file("pinned", "f".repeat(40));
   const other = go(["--undo"], "PREPARE UNDO\n");
   expect([other.code, changes(other.calls)]).toEqual([1, []]);
@@ -130,7 +129,7 @@ it("undo with the page down stops when the public repo holds another version, or
   go([lock], "publish lock\n");
   bin("curl", "exit 22");
   git("commit", "-q", "--allow-empty", "-m", "later"); git("push", "-q", "origin", "main");
-  for (const why of ["not the one this file released", "neither the live app nor the public repo"]) {
+  for (const why of ["this file cannot go back", "neither the live app nor the public repo"]) {
     const r = go(["--undo"], "PREPARE UNDO\n");
     expect([r.out.includes(why), r.code, changes(r.calls)]).toEqual([true, 1, []]);
     rmSync(join(T, "origin.git"), { recursive: true, force: true });
@@ -143,4 +142,29 @@ it("undo stops when this computer names another store than at the release", () =
   expect([r.code, r.out.includes("another store"), changes(r.calls)]).toEqual([1, true, []]);
   file("store", "KV_REST_API_URL=https://store.example.test\n"); // the same address, written without quotes
   expect(go(["--undo"], "PREPARE UNDO\n").code).toBe(0);
+});
+it("somebody pressed the Vercel button: the undo sees the older version, puts the holds on, and brings back the one it knows", () => {
+  const older = old; // one version further back than the way back of this release
+  git("checkout", "-q", "-b", "newer", old); git("commit", "-q", "--allow-empty", "-m", "tonight"); git("push", "-q", "origin", "newer:main"); old = git("rev-parse", "HEAD");
+  git("checkout", "-q", "main"); git("rebase", "-q", "newer"); lock = git("rev-parse", "HEAD");
+  bin("vercel", `case "$1" in inspect) [[ "$2" == dpl_* ]] && echo "id $2 Ready" || echo "id dpl_live Ready";; rollback) echo ${old} >$T/pinned;; esac`);
+  expect(go([lock], "publish lock\n").code).toBe(0);
+  const hold = `ops scripts/payout-ops.ts prepare-undo ${old} dpl_live --apply`, back = "vercel rollback dpl_live --scope team_fixture --yes";
+  file("pinned", old);
+  let r = go(["--undo"], "PREPARE UNDO\n");
+  expect([r.code, changes(r.calls), r.out.includes("HELD:")]).toEqual([0, [hold], true]);
+  file("busy", "1"); r = go(["--undo"], "PREPARE UNDO\n");
+  expect([r.code, r.out.includes("can pay old favours"), r.out.includes("pays no helper"), r.out.includes("HELD:")]).toEqual([1, true, false, false]);
+  file("busy", "0"); file("pinned", older); r = go(["--undo"], "PREPARE UNDO\n");
+  expect([r.code, changes(r.calls), r.out.includes("BACK:")]).toEqual([0, [hold, back], true]);
+  bin("vercel", "exit 1"); file("pinned", older); r = go(["--undo"], "PREPARE UNDO\n"); // Vercel refuses: the holds are on all the same
+  expect([r.code, changes(r.calls), r.out.includes("the holds are on")]).toEqual([1, [hold, back], true]);
+  file("pinned", "f".repeat(40)); r = go(["--undo"], "PREPARE UNDO\n");
+  expect([r.code, changes(r.calls), r.out.includes("ask an agent at once")]).toEqual([1, [], true]);
+});
+it("a second line with a store address gives no mark, so nothing goes out and nothing goes back", () => {
+  for (const line of ["export KV_REST_API_URL=https://b.example.test", "  KV_REST_API_URL=https://b.example.test", "KV_REST_API_URL = https://b.example.test"]) {
+    file("store", `${STORE}${line}\n`);
+    expect([line, go([lock], "publish lock\n").code, main() === old]).toEqual([line, 1, true]);
+  }
 });

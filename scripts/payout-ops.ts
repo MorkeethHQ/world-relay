@@ -27,12 +27,12 @@
  * still on its way, and no payment to this helper that another record does not
  * explain. If anything cannot be read or proved, it refuses and the favour stays held.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { createPublicClient, decodeEventLog, decodeFunctionData, erc20Abi, http, keccak256, parseAbi, parseTransaction, recoverTransactionAddress, TransactionReceiptNotFoundError, type Hex } from "viem";
 import { worldchain } from "viem/chains";
-import { SERVER_PAYOUTS_KEY, WAITING_KEY } from "../src/lib/server-payouts";
+import { RECORD, RECORD_LUA, SERVER_PAYOUTS_KEY, WAITING_KEY } from "../src/lib/server-payouts";
 import { describe, eachKey, favours, heldPayments, parse, short, type Favour, type Held, type Reader, type Row } from "./payout-list";
 import { loadPayoutSettings } from "./payout-settings";
 import { NEEDS_PERSON_SET } from "../src/lib/needs-person";
@@ -66,6 +66,8 @@ export type Chain = {
   history(wallet: string): Promise<{ sent: Sent[]; final: number; latest: number; pending: number }>;
   /** The commit the live app reports, or null if it reports none. */
   liveRevision(): Promise<string | null>;
+  /** An operator release: the amount the contract holds, what the helper gets, and if it can still be paid. */
+  pots(favour: Favour): Promise<{ amount: bigint; payout: bigint; funded: boolean }>;
   /** What the code of a commit does: "pause" knows the pause, "lock" only respects a run lock, "old" neither, null unknown commit. */
   build(commit: string): Promise<"pause" | "lock" | "old" | null>;
   /** The next number, or null while a transaction of this wallet is still pending. */
@@ -143,7 +145,9 @@ async function oldFavours(db: Store): Promise<string[]> {
   await eachKey(db, "settle:*", /^settle:\d+$/, (key) => { ids.add(key.slice(7)); });
   return [...ids].sort((x, y) => Number(x) - Number(y));
 }
-type Switch = { open?: unknown; only?: unknown } | null;
+type Switch = { open?: unknown; only?: unknown; task?: unknown; record?: unknown } | null;
+/** The favour, the helper and their World ID person in one reading, by the same code the payment uses. */
+const recordOf = async (db: Store, task: string) => String(await db.eval(`${RECORD_LUA}return recordOf(ARGV[1]) or ''`, [`task:${task}`], [task]) ?? "");
 const helpers = async (db: Store) => parse<Switch>(await text(db, SERVER_PAYOUTS_KEY));
 const closed = (s: Switch) => s?.open === false && s.only === undefined;
 /** A stop must always win, so this compares nothing. */
@@ -164,6 +168,9 @@ const campaigns = () => CAMPAIGNS.filter((c) => c.unlock).map((c) => c.id);
 async function status(db: Store, out: (s: string) => void) {
   const now = await helpers(db);
   out(`Payments to helpers: ${now?.open === true ? "OPEN" : typeof now?.only === "string" ? `OPEN FOR ONE: ${now.only}` : "closed"}`);
+  if (typeof now?.only === "string" && (typeof now.task !== "string" || await recordOf(db, now.task) !== now.record)) {
+    out("  This favour is paid, or its record changed after you opened it. Nothing more goes out for it. Run close-all. If it is still in the list, open it again.");
+  }
   for (const id of campaigns()) {
     const inFlight = await db.scard(unlockKeys.sending(id));
     const s = parse<{ open?: unknown; build?: string }>(await db.get(unlockKeys.writerSwitch(id)));
@@ -246,14 +253,37 @@ Still possible on that build, because it does not know the pause:
     const before = await text(db, SERVER_PAYOUTS_KEY), now = parse<Switch>(before || null);
     const sends = (await heldPayments(db)).filter((h) => h.sends), names = (list: Held[]) => list.map((h) => h.ref).join(" ");
     need(now?.open !== true, "Payments to helpers are open already. Run close-all first.");
+    // Which of the helpers the hourly job pays depends on its order, so the name shown here can be the wrong one.
+    const two = sends.find((h) => h.shared && (cmd === "open-helpers" || h.ref === a));
+    need(!two, `More than one favour has ${two?.ref}. Nobody can say here which helper would be paid. An agent must solve that first.`);
     /** What was shown is what goes out, or nothing is written. */
     const same = async () => names((await heldPayments(db)).filter((h) => h.sends)) === names(sends);
     if (cmd === "open-one") {
-      const one = sends.find((h) => h.ref === a);
-      need(one, "This entry is not in the list of payments that can go out. Run the script with no command to see them.");
+      const one = sends.find((h) => h.ref === a), kind = String(a).split(":")[0];
+      need(one?.favour, "This entry is not in the list of payments that can go out. Run the script with no command to see them.");
+      need(kind !== "don", "A bet cannot be opened alone. Its contract decides who is paid, so nobody can show that here.");
+      const favour = one!.favour!, record = await recordOf(db, favour.id), read = parse<string[]>(record);
+      need(read && WALLET.test(read[RECORD.helper]), "The record of this favour could not be read.");
+      const [title, helper, person] = [read![RECORD.title], read![RECORD.helper], read![RECORD.person]];
+      // The amount comes from the escrow itself, as it does when the payment is made.
+      let units: bigint, payout: bigint;
+      if (kind === "escrow") {
+        const e = await chain.escrow(Number(a.slice(7))), row = parse<Row>(await db.get(`settle:${a.slice(7)}`));
+        need(e.status <= LEGACY_RELEASED, "The escrow is closed on chain, so this payment cannot go out.");
+        need(!row?.forwardBytes || row.forwardUnits === String(e.payout), "A transfer for this favour is signed already, and its amount is not the one of the escrow. An agent must look first.");
+        units = payout = e.payout;
+      } else {
+        const p = await chain.pots(favour);
+        need(p.funded, "The contract does not hold the money for this favour, so this payment cannot go out.");
+        [units, payout] = [p.amount, p.payout];
+      }
       return {
-        say: `Open payouts for this one and no other:\n  ${describe(one!)}\nThe next hourly run can send it once. All others keep waiting.`, type: `OPEN ONLY ${a}`,
-        apply: async () => await same() && swap(db, SERVER_PAYOUTS_KEY, before, JSON.stringify({ open: false, only: a })),
+        say: [`Open payouts for this one and no other:`, `  Favour: "${title.slice(0, 60)}" (${favour.id})`, `  Helper: ${helper}`,
+          `  World ID person: ${person ? `mark ${createHash("sha256").update(person).digest("hex").slice(0, 8)}` : "none on record, only the wallet"}`, `  Amount: ${usdc(payout)} USDC, read from the escrow`,
+          "The next hourly run can send it once. If the favour, the helper, the person or the amount changes before that, nothing goes out. All others keep waiting."].join("\n"),
+        type: `OPEN ONLY ${a}`,
+        apply: async () => await same() && await recordOf(db, favour.id) === record &&
+          swap(db, SERVER_PAYOUTS_KEY, before, JSON.stringify({ open: false, only: a, task: favour.id, record, to: helper, units: String(units) })),
         after: "After the next hourly run: check the public chain, then run close-all.",
       };
     }
@@ -406,6 +436,12 @@ export function liveChain(): Chain {
       const [fee, community] = [await rate("feeRate"), await rate("communityRate")], full = BigInt(10000);
       return { address: ESCROW_ADDRESS, status: Number(task.status), claimant: task.claimant, bounty: task.bounty,
         payout: task.bounty - (task.bounty * fee) / full - (task.bounty * community) / full };
+    },
+    async pots(favour) {
+      const { favourIdFor, getFavourRecord } = await import("../src/lib/favour-pots");
+      const rec = await getFavourRecord(favourIdFor(favour.poster as Hex, favour.id), favour.escrowV2Address as Hex);
+      if (!rec) throw new Error("the contract could not be read");
+      return { amount: rec.amount, payout: rec.amount - (rec.amount * BigInt(rec.feeBps)) / BigInt(10000), funded: rec.status === 1 };
     },
     // Public reads only. The explorer names the transactions, the wallet's own
     // count on the chain proves that none is missing.

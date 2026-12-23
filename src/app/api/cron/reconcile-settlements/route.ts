@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { listTasks, markSettled } from "@/lib/store";
 import { releaseEscrow, resolveDon } from "@/lib/escrow";
 import { NEEDS_PERSON_SET } from "@/lib/needs-person";
-import { serverPayoutsOpen, waitingPayouts } from "@/lib/server-payouts";
+import { openedPayment, serverPayoutsOpen, waitingPayouts } from "@/lib/server-payouts";
 import { getRedis } from "@/lib/redis";
 import { broadcastEvent } from "@/lib/sse";
 import { notifyPaymentReleased } from "@/lib/notifications";
@@ -88,9 +88,9 @@ export async function GET(req: NextRequest) {
   }
 
   // Bets and operator releases the pause held. Old escrows are in the loop above.
-  const payoutsOpen = await serverPayoutsOpen();
+  const payoutsOpen = await serverPayoutsOpen(), one = await openedPayment();
   for (const [ref, held] of Object.entries(await waitingPayouts().catch(() => ({} as Awaited<ReturnType<typeof waitingPayouts>>)))) {
-    if (!payoutsOpen && !await serverPayoutsOpen(ref)) continue;
+    if (!payoutsOpen && ref !== one) continue;
     const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
     try {
       if (kind === "pots") {

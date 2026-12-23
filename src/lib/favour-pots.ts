@@ -1,6 +1,6 @@
 import { scanEscrowEvent } from "./escrow-event-scan";
 import { refundRetryReady } from "./escrow-refund-attempt";
-import { serverPayoutsOpen } from "./server-payouts";
+import { serverPayoutsOpen, type OnePayment } from "./server-payouts";
 import { campaignPayoutsHeld, campaignPayoutHoldMessage } from "./campaign-payout-hold";
 /**
  * FavourPots rail (version 4): FAVOUR v3 money on World Chain mainnet.
@@ -407,9 +407,9 @@ export async function serverPayFromPot(
   return writeAndWait("payFromPot", [campaignId, key, recipient, amount], address);
 }
 
-/** Server releases a single favour as the releaser the funder named at fund time. ref is its name in the waiting list. */
-export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${string}`, address: `0x${string}`, ref?: string): Promise<string> {
-  if (!await serverPayoutsOpen(ref)) throw new Error("Payouts are paused. No payment was sent.");
+/** Server releases a single favour as the releaser the funder named at fund time. one is this payment, for when payouts are open for one only. */
+export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${string}`, address: `0x${string}`, one?: Omit<OnePayment, "to">): Promise<string> {
+  if (!await serverPayoutsOpen(one && { ...one, to: recipient })) throw new Error("Payouts are paused. No payment was sent.");
   return writeAndWait("releaseFavour", [id, recipient], address);
 }
 

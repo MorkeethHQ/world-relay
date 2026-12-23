@@ -77,7 +77,7 @@ const ABI = parseAbi([
 type Req = { nonce: number; fn: string; to?: string };
 type Tx = { hash: string; fn: string; to?: string; ok: boolean; block: number };
 let txs: Tx[] = [], nonce = 0, height = 100, finalized = 0, escrowStatus = 1, betStatus = 1, relayer = "";
-let deadline = BigInt(4_000_000_000), holder: string | null = null;
+let deadline = BigInt(4_000_000_000), holder: string | null = null, feeRate = 0;
 let revertTransfers = 0, loseReply = false;
 const asReq = (data: `0x${string}`, n: number): Req => {
   const { functionName, args } = decodeFunctionData({ abi: ABI, data });
@@ -109,7 +109,7 @@ const chain = {
   readContract: ({ functionName }: { functionName: string }) => io(() =>
     functionName === "getTask" ? { status: escrowStatus, claimant: holder ?? relayer, bounty: BigInt(2_000_000), deadline }
       : functionName === "tasks" ? ["", "", "", BigInt(0), BigInt(0), BigInt(0), betStatus]
-      : functionName === "balanceOf" ? BigInt(1_000_000_000) : BigInt(0)),
+      : functionName === "balanceOf" ? BigInt(1_000_000_000) : functionName === "feeRate" ? BigInt(feeRate) : BigInt(0)),
   prepareTransactionRequest: ({ data }: { data: `0x${string}` }) => io(() => asReq(data, nonce)),
   signTransaction: async (r: Req) => toHex(JSON.stringify(r)),
   sendRawTransaction: ({ serializedTransaction }: { serializedTransaction: `0x${string}` }) => io(() => mine(serializedTransaction)),
@@ -166,7 +166,7 @@ beforeEach(async () => {
   if (!HAS_REDIS) return;
   await wipe();
   world.redis = redis; world.chain = chain;
-  txs = []; nonce = 0; height = 100; finalized = 1_000_000; escrowStatus = 1; betStatus = 1; deadline = BigInt(4_000_000_000); revertTransfers = 0; loseReply = false;
+  txs = []; nonce = 0; height = 100; finalized = 1_000_000; escrowStatus = 1; betStatus = 1; deadline = BigInt(4_000_000_000); revertTransfers = 0; loseReply = false; feeRate = 0;
   step = 0; crashAt = null; dead = false;
   vi.stubEnv("XMTP_WALLET_KEY", KEY);
   vi.stubEnv("NEXT_PUBLIC_UMA_ORACLE_ADDRESS", "0x" + "56".repeat(20));
@@ -558,25 +558,63 @@ describe.skipIf(!HAS_REDIS)("the server payout pause", () => {
     } finally { chain.waitForTransactionReceipt = wait; chain.readContract = read; }
   });
 
-  it("S6c open for one: that favour is paid once, and every other payment waits", async () => {
-    vi.resetModules();
-    vi.stubEnv("NEXT_PUBLIC_DON_ADDRESS", "0x" + "78".repeat(20));
-    const { releaseEscrow, resolveDon } = await current(), { serverReleaseFavour } = await import("@/lib/favour-pots"), { reserveOneSend } = await import("@/lib/needs-person");
-    const only = (ref: string) => db.raw("SET", "payouts:server", JSON.stringify({ open: false, only: ref }));
-    const id = ("0x" + "1".repeat(64)) as `0x${string}`, pots = ("0x" + "2".repeat(40)) as `0x${string}`;
-    await only(`escrow:${ID}1`); // a longer id that starts the same
-    await releaseEscrow(ID, RECIPIENT); await resolveDon(3, true);
-    await expect(serverReleaseFavour(id, RECIPIENT as `0x${string}`, pots, "pots:t1")).rejects.toThrow("paused");
-    await expect(serverReleaseFavour(id, RECIPIENT as `0x${string}`, pots)).rejects.toThrow("paused");
-    expect(await reserveOneSend(redis as never, "uma:attempt:t1", "bond:t1")).toBe(false);
-    expect(txs.length).toBe(0);
+  describe("open for one", () => {
+    const POTS = ("0x" + "2".repeat(40)) as `0x${string}`, FAV = ("0x" + "1".repeat(64)) as `0x${string}`, OTHER = "0x" + "99".repeat(20);
+    const task = (more: object = {}) => db.raw("SET", `task:${TASK}`, JSON.stringify({ id: TASK, description: "x", claimant: RECIPIENT, bountyUsdc: 2, status: "completed", pendingRelease: true, onChainId: ID, ...more }));
+    const person = (nullifier: string) => db.raw("SET", `verified:${RECIPIENT}`, JSON.stringify({ nullifier }));
+    /** Opens the way a person does, with the real script. */
+    const openOne = async (ref: string) => {
+      const { run } = await import("../../scripts/payout-ops");
+      const store = { ...redis, scard: (k: string) => db.raw("SCARD", k), scan: (c: string | number, o: { match: string; count: number }) => db.raw("SCAN", c, "MATCH", o.match, "COUNT", o.count) };
+      const amount = BigInt(2_000_000), views = { escrow: async () => ({ address: POTS, status: escrowStatus, claimant: relayer, bounty: amount, payout: amount }), pots: async () => ({ amount, payout: amount, funded: true }) };
+      return run(["open-one", ref, "--apply"], store as never, views as never, () => {}, async () => `OPEN ONLY ${ref}`);
+    };
+    const start = async () => { await wipe(); await close(); txs = []; nonce = 0; escrowStatus = 1; feeRate = 0; await restart(); await task(); await person("0xperson-a"); await db.raw("SADD", "task_ids", TASK); };
 
-    await only(`escrow:${ID}`);
-    for (let i = 0; i < 4; i++) await Promise.all([releaseEscrow(ID, RECIPIENT), releaseEscrow(ID, RECIPIENT), resolveDon(3, true)]);
-    expect([paid(), txs.filter((t) => t.fn === "resolve").length]).toEqual([1, 0]);
-    await only("don:3");
-    for (let i = 0; i < 3; i++) await resolveDon(3, true);
-    expect([paid(), txs.filter((t) => t.fn === "resolve").length]).toEqual([1, 1]);
+    it("S6c that favour is paid once, and every other payment waits", async () => {
+      const { releaseEscrow, resolveDon } = await current(), { serverReleaseFavour } = await import("@/lib/favour-pots"), { reserveOneSend } = await import("@/lib/needs-person");
+      await start(); expect(await openOne(`escrow:${ID}`)).toBe(0);
+      await releaseEscrow(8, RECIPIENT); await releaseEscrow(ID, OTHER); await resolveDon(3, true);
+      for (const one of [{ ref: "pots:t1", units: BigInt(1) }, undefined]) await expect(serverReleaseFavour(FAV, RECIPIENT as `0x${string}`, POTS, one)).rejects.toThrow("paused");
+      expect(await reserveOneSend(redis as never, "uma:attempt:t1", "bond:t1")).toBe(false);
+      expect(txs.length).toBe(0);
+      for (let i = 0; i < 4; i++) await Promise.all([releaseEscrow(ID, RECIPIENT), releaseEscrow(ID, RECIPIENT), releaseEscrow(ID, OTHER)]);
+      expect([paid(), txs.filter((t) => t.fn === "transfer").length]).toEqual([1, 1]);
+    });
+    const changes: Array<[string, () => Promise<unknown> | unknown]> = [
+      ["the name of the favour", () => task({ description: "y" })], ["the helper", () => task({ claimant: OTHER })], ["the World ID person", () => person("0xperson-b")],
+      ["the reward", () => task({ bountyUsdc: 3 })], ["the proof", () => task({ proofSubmissionId: "p2" })], ["the escrow", () => task({ onChainId: 8 })], ["the record is gone", () => db.raw("DEL", `task:${TASK}`)],
+      ["the World ID record cannot be read", () => db.raw("SET", `verified:${RECIPIENT}`, "{")], ["what the escrow pays", () => { feeRate = 250; }],
+    ];
+    it("S6d a change at any step before the transfer is booked stops the payment, and nobody else is paid", async () => {
+      const { releaseEscrow } = await current();
+      for (const [name, change] of changes) {
+        let booked = false, stopped = 0;
+        for (let n = 1; n < 60 && !booked; n++) {
+          await start(); expect([name, await openOne(`escrow:${ID}`)]).toEqual([name, 0]);
+          let hit = false; step = 0;
+          closeAt = async (s) => { if (s === n && !hit) { hit = true; booked = !!(await row())?.forwardTx; await change(); } };
+          try { await releaseEscrow(ID, RECIPIENT); } finally { closeAt = null; }
+          if (!hit) break;
+          for (let i = 0; i < 3; i++) { await releaseEscrow(ID, RECIPIENT); await releaseEscrow(ID, OTHER); }
+          const sent = txs.filter((t) => t.fn === "transfer").length;
+          if (booked) expect([name, n, sent <= 1]).toEqual([name, n, true]);
+          else if (name !== "what the escrow pays") { expect([name, n, sent]).toEqual([name, n, 0]); stopped++; }
+          else { expect([name, n, sent <= 1]).toEqual([name, n, true]); stopped += sent ? 0 : 1; } // the fee can be read before it changes
+        }
+        expect([name, stopped > 3]).toEqual([name, true]);
+      }
+    }, 60_000);
+    it("S6e an operator release pays only the person and the amount that were shown", async () => {
+      const { serverPayoutsOpen } = await import("@/lib/server-payouts"), ref = `pots:${TASK}`, units = BigInt(2_000_000);
+      const ready = async () => { await start(); await task({ onChainId: null }); await db.raw("HSET", "payouts:waiting", ref, "{}"); expect(await openOne(ref)).toBe(0); };
+      await ready();
+      expect(await Promise.all([{ ref, to: RECIPIENT, units }, { ref, to: OTHER, units }, { ref, to: RECIPIENT, units: BigInt(1) }, { ref: `${ref}1`, to: RECIPIENT, units }].map((x) => serverPayoutsOpen(x)))).toEqual([true, false, false, false]);
+      for (const change of [() => person("0xperson-b"), () => task({ onChainId: null, claimant: OTHER }), () => db.raw("SET", "payouts:server", JSON.stringify({ open: false, only: ref }))]) {
+        await ready(); await change();
+        await expect(serverPayoutsOpen({ ref, to: RECIPIENT, units })).resolves.toBe(false);
+      }
+    });
   });
   it("S7 a bet result waits, keeps the first result, and resolves once", async () => {
     vi.resetModules();

@@ -18,7 +18,7 @@ export type { Reader };
 export type Look = (url: string, init: { method: "GET"; redirect: "manual"; cache: "no-store" }) => Promise<Pick<Response, "status" | "headers" | "json">>;
 
 /** Printed before everything else, because no code can stop that button. */
-export const FIRST = "FIRST: never use the rollback button on the Vercel site. No code can guard it, and the older version can pay while payouts are closed. To go back, use the undo of the release file. It runs prepare-undo first.";
+export const FIRST = "FIRST: never use the rollback button on the Vercel site. No code can guard it, and the older version can pay while payouts are closed. To go back, use the undo of the release file. It runs prepare-undo first. If somebody pressed the button already, run that same undo at once. It puts the holds on.";
 
 /** Nobody can check these from this computer. */
 export const ONLY_OSCAR = [
@@ -26,6 +26,7 @@ export const ONLY_OSCAR = [
   "Vercel protection: every address of an older build asks for a login, not only the ones given here.",
   "Vercel Skew Protection: a page still on the old version must not reach the old build. Turn it off, or wait until it has run out.",
   "Close payouts for real: payout-ops close-all --apply, then read it back here. Then wait 5 minutes. A release that had begun can still finish. Its escrow contract pays it once.",
+  "If the store is ever moved on purpose, the undo stops and an agent is needed. Until then: leave the lock live, run payout-ops close-all, and press nothing on the Vercel site.",
   "Read every waiting entry above by hand. An entry the hourly job skips is never sent, also not after opening. Decide each one.",
   "No oracle may be set while the bond code is as it is now. A second bond is possible once an earlier one is old. Have that closed before anyone sets an oracle.",
   "The old escrow must have nothing open. The daily job on this Mac at 08:10 returns expired favours from it and does not know the pause. If a favour is ever open there, stop that job first.",

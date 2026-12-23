@@ -16,8 +16,8 @@ source "$LOCK_SETTINGS"
 for v in FAVOUR_SETTINGS SCOPE VERDICTS STATE OLD_UNDO OLD_RELEASE GUARDED_RELEASE; do [[ -n "${!v:-}" ]] || stop "the private settings have no $v. Nothing was changed."; done
 export FAVOUR_SETTINGS
 unset KV_REST_API_URL KV_REST_API_TOKEN # only the settings file names the store, never a leftover in this window
-# A mark of the store address, never the address itself.
-store_mark() { local u; u="$(sed -n 's/^KV_REST_API_URL=//p' "$FAVOUR_SETTINGS" 2>/dev/null | tail -1 | tr -d "\r\"' ")"; [[ -n "$u" ]] && printf %s "$u" | shasum -a 256 | cut -d' ' -f1; }
+# A mark of the store address, never the address itself. Two lines with an address: nobody knows which one counts, so no mark.
+store_mark() { local u; [[ "$(grep -cE '^[[:space:]]*(export[[:space:]]+)?KV_REST_API_URL[[:space:]]*[=:]' "$FAVOUR_SETTINGS" 2>/dev/null || true)" == 1 ]] || return 1; u="$(sed -n 's/^KV_REST_API_URL=//p' "$FAVOUR_SETTINGS" 2>/dev/null | tail -1 | tr -d "\r\"' ")"; [[ -n "$u" ]] && printf %s "$u" | shasum -a 256 | cut -d' ' -f1; }
 json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 cd "$(dirname "$0")/.."
 ops() { node_modules/.bin/jiti scripts/payout-ops.ts "$@"; }
@@ -51,14 +51,28 @@ if [[ "${1:-}" == --undo ]]; then
   # An undo is needed most when the live page is broken, so the public repo counts then.
   LIVE="$(health 2>/dev/null || true)"; [[ "$LIVE" =~ ^[0-9a-f]{40}$ ]] || LIVE="$(main_now || true)"
   [[ -n "$LIVE" ]] || stop "neither the live app nor the public repo answers, so the version is unknown."
-  [[ "$LIVE" != "$OLD" ]] || stop "the version from before the lock is live already."
-  [[ "$LIVE" == "$NEW" ]] || stop "the live version is not the one this file released. Ask an agent for the right way back."
-  [[ "$(store_mark || true)" == "$STORE" ]] || stop "this computer names another store than at the release, so the old favours could not be held there. Ask an agent."
-  [[ "$(deployment "$OLD_DPL" || true)" == "$OLD_DPL" ]] || stop "the deployment to go back to is not available."
-  echo "Back to version ${OLD:0:7}, deployment $OLD_DPL. First payouts are closed and old favours are held."
-  ops prepare-undo "$OLD" "$OLD_DPL" --apply || stop "prepare-undo did not finish, so nothing was rolled back. The lock is still live."
+  # Somebody can have pressed the rollback button on the Vercel site. Then an older version is live without the holds.
+  if [[ "$LIVE" == "$NEW" ]]; then
+    NOW="Nothing was rolled back. While the lock is live and payouts are closed, the app pays no helper, also when the page is down. Never use the rollback button on the Vercel site."
+  elif git merge-base --is-ancestor "$LIVE" "$OLD" 2>/dev/null; then
+    NOW="An older version, ${LIVE:0:7}, is live and can pay old favours. Ask an agent at once."
+    echo "Version ${LIVE:0:7} from before the lock is live. Either somebody went back without this file, or the lock is not live yet. Now the holds go on."
+  else
+    stop "the live version ${LIVE:0:7} is newer than this file or unknown to it, so this file cannot go back. Press nothing on the Vercel site and ask an agent at once."
+  fi
+  [[ "$(store_mark || true)" == "$STORE" ]] || stop "this computer names another store than at the release, so the old favours could not be held there. The right settings file must be back first. If the store was moved on purpose, an agent is needed, because the older version would use the earlier store. $NOW"
+  # If an older version is live, the holds come first, whatever else is wrong.
+  if [[ "$LIVE" == "$NEW" ]]; then
+    [[ "$(deployment "$OLD_DPL" || true)" == "$OLD_DPL" ]] || stop "the deployment to go back to is not available. $NOW"
+    echo "Back to version ${OLD:0:7}, deployment $OLD_DPL. First payouts are closed and old favours are held."
+  fi
+  ops prepare-undo "$OLD" "$OLD_DPL" --apply || stop "prepare-undo did not finish, so the holds are not all on. $NOW If a payment is still running, run this again in 3 minutes."
+  if [[ "$LIVE" == "$OLD" ]]; then
+    echo "HELD: version ${OLD:0:7} is live, payouts are closed and old favours are held. Nothing to roll back. Ask an agent to put the lock back."
+    exit 0
+  fi
   vercel rollback "$OLD_DPL" --scope "$SCOPE" --yes || true
-  wait_for "$OLD" 24 || stop "the old version is not confirmed. Payouts are closed and the holds are on. Do not press anything on the Vercel site. Ask an agent."
+  wait_for "$OLD" 24 || stop "version ${OLD:0:7} is not confirmed as live. Payouts are closed and the holds are on. Press nothing on the Vercel site and ask an agent at once."
   echo "BACK: version ${OLD:0:7} is live. Payouts stay closed. The holds stay until the lock is live again and end-undo has run."
   echo "New pushes do not go live by themselves until an agent sets that right."
   exit 0

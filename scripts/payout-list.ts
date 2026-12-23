@@ -13,11 +13,11 @@ export type Reader = {
 };
 export type Favour = {
   id: string; claimant?: string | null; bountyUsdc?: number; description?: string; settlementTx?: string | null;
-  escrowV2RefundTx?: string | null; pendingRelease?: boolean; onChainId?: number | null; donOnChainId?: number | null;
+  escrowV2RefundTx?: string | null; escrowV2Address?: string | null; poster?: string; pendingRelease?: boolean; onChainId?: number | null; donOnChainId?: number | null;
 };
-export type Row = { released?: boolean; forwarded?: boolean; forwardTx?: string | null; lastForwardTx?: string | null; forwardRecipient?: string; forwardBytes?: string };
+export type Row = { released?: boolean; forwarded?: boolean; forwardTx?: string | null; lastForwardTx?: string | null; forwardRecipient?: string; forwardBytes?: string; forwardUnits?: string };
 /** ref is what open-one takes. sends: the hourly job can send it once payouts open. person: somebody must look first or too. */
-export type Held = { ref: string; favour: Favour | null; sends: boolean; person: boolean; why: string };
+export type Held = { ref: string; favour: Favour | null; sends: boolean; person: boolean; shared?: boolean; why: string };
 
 const WALLET = /^0x[0-9a-fA-F]{40}$/;
 export const parse = <T,>(raw: unknown): T | null => {
@@ -84,7 +84,7 @@ export async function heldPayments(db: Reader): Promise<Held[]> {
     if (!person && (row?.forwarded || favour?.settlementTx)) continue; // paid. The hourly job only saves the number.
     const stop = favour ? stopOf(favour) : "no favour belongs to this escrow";
     const reason = stop ?? (person ? why(id) : "approved and not paid yet");
-    out.push({ ref: `escrow:${id}`, favour, sends: !stop, person: person || shared || !!stop, why: shared ? `${mine.length} favours have this escrow, and it can pay once. ${reason}` : reason });
+    out.push({ ref: `escrow:${id}`, favour, sends: !stop, shared, person: person || shared || !!stop, why: shared ? `${mine.length} favours have this escrow, and it can pay once. ${reason}` : reason });
   }
   for (const ref of waiting.filter((r) => !r.startsWith("escrow:")).sort()) {
     const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
