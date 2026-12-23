@@ -469,6 +469,15 @@ describe.skipIf(!HAS_REDIS)("the server payout pause", () => {
     expect([await waiting(), await db.raw("SCARD", "settle:needs-person")]).toEqual([[], 1]);
   });
 
+  it("S5b an old favour that was refunded while it waited no longer promises a payment", async () => {
+    await close();
+    await many(1);
+    expect(await waiting()).toEqual([`escrow:${ID}`]);
+    escrowStatus = 3;
+    await many(1);
+    expect([await waiting(), await db.raw("SMEMBERS", "settle:needs-person"), txs.length]).toEqual([[], [String(ID)], 0]);
+  });
+
   it("S6 a bond is refused while paused and can be asked for again", async () => {
     vi.resetModules();
     const { assertTaskCompletion } = await import("@/lib/uma-oracle");

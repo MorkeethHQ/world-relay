@@ -550,6 +550,7 @@ export async function releaseEscrow(onChainId: number, recipientAddress?: string
     if (onChainTask.status !== 0 && onChainTask.status !== 1) {
       // The escrow already closed and no record here says who got the money.
       await listForPerson(redis, String(onChainId), "the escrow is closed on chain with no saved release");
+      await unparkPayout(`escrow:${onChainId}`); // refunded or paid elsewhere: opening will not send this one
       return null;
     }
 
