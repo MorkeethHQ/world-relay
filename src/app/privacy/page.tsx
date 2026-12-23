@@ -30,7 +30,7 @@ export default function PrivacyPage() {
       <FavourPageHero title="Your privacy matters." image="/hero/desk.jpg" /><h1 className="text-[28px] font-bold tracking-tight text-gray-900 mt-6">
         Privacy Policy
       </h1>
-      <p className="text-[13px] text-gray-400 mt-1">Version 1.2 &middot; Last updated 22 December 2026</p>
+      <p className="text-[13px] text-gray-400 mt-1">Version 1.2 &middot; Last updated 23 December 2026</p>
 
       <div className="mt-8 flex flex-col gap-7 text-gray-700">
         <section className="flex flex-col gap-2">
