@@ -29,7 +29,7 @@ vi.mock("@/app/api/escrow-v2/v4", () => ({
 }));
 vi.mock("@/lib/server-payouts", () => ({
   serverPayoutsOpen: async () => fixtures.pause.open,
-  waitingPayouts: async () => ({ "pots:held": { proofSubmissionId: "proof" }, "don:4": { verified: true }, "escrow:9": {}, "direct:x": {} }),
+  waitingPayouts: async () => ({ "pots:held": { proofSubmissionId: "proof" }, "don:4": { verified: true }, "escrow:9": {} }),
 }));
 vi.mock("@/lib/campaign-unlock", () => ({ retryPendingUnlocks: async () => ({ retried: 0, settled: 0 }) }));
 vi.mock("@/lib/escrow", () => ({ releaseEscrow: fixtures.legacy, resolveDon: fixtures.bet }));
@@ -56,7 +56,7 @@ it("sends waiting bets and operator releases only while payouts are open, and al
   const run = async () => (await GET(new NextRequest("https://example.test/x", { headers: { authorization: "Bearer fixture-cron" } }))).json();
   try {
     const paused = await run();
-    expect([paused.payoutsOpen, paused.waiting]).toEqual([false, ["pots:held", "don:4", "escrow:9", "direct:x"]]);
+    expect([paused.payoutsOpen, paused.waiting]).toEqual([false, ["pots:held", "don:4", "escrow:9"]]);
     expect(fixtures.waitingRelease).not.toHaveBeenCalled();
     expect(fixtures.bet).not.toHaveBeenCalled();
     fixtures.pause.open = true;

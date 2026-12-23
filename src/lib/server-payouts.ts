@@ -8,7 +8,6 @@ import type { Task } from "./types";
 //     escrow:<onChainId>  the hourly job sends it through releaseEscrow
 //     don:<id>            {verified}, the hourly job resolves the bet
 //     pots:<taskId>       {proofSubmissionId}, the hourly job releases it
-//     direct:<taskId>     a person runs the direct script again
 //
 // Missing, unreadable or anything but open === true means closed. Refunds to a
 // poster, a poster's own signature and the campaign payouts (which have their own
@@ -16,7 +15,7 @@ import type { Task } from "./types";
 export const SERVER_PAYOUTS_KEY = "payouts:server";
 export const WAITING_KEY = "payouts:waiting";
 
-/** For a script that must read the switch in the same step as its reservation. */
+/** For a write that must read the switch in the same step as its reservation. */
 export const PAYOUTS_OPEN_LUA = `
 local function payoutsOpen(k)
   local raw = redis.call('GET', k)
@@ -76,7 +75,7 @@ export async function isPayoutWaiting(task: Pick<Task, "id" | "onChainId" | "don
   try {
     const redis = getRedis();
     if (!redis || await serverPayoutsOpen()) return false;
-    const refs = [`pots:${task.id}`, `direct:${task.id}`];
+    const refs = [`pots:${task.id}`];
     if (task.onChainId != null) refs.push(`escrow:${task.onChainId}`);
     if (task.donOnChainId != null) refs.push(`don:${task.donOnChainId}`);
     for (const ref of refs) if (await redis.hexists(WAITING_KEY, ref)) return true;

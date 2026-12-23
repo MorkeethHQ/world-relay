@@ -2,8 +2,8 @@ import { getRedis } from "./redis";
 import { PAYOUTS_OPEN_LUA, SERVER_PAYOUTS_KEY } from "./server-payouts";
 
 // Payments with an unknown result. Nothing here pays or retries: a person reads
-// the chain and decides. Members: "7" (an old escrow id), "task:<id>" (the direct
-// script), "bond:<id>" and "bond-dispute:<id>".
+// the chain and decides. Members: "7" (an old escrow id), "release:<taskId>"
+// (an operator release), "bond:<id>" and "bond-dispute:<id>".
 export const NEEDS_PERSON_SET = "settle:needs-person";
 
 type Store = NonNullable<ReturnType<typeof getRedis>>;

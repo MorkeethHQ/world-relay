@@ -1,6 +1,8 @@
 // Every transfer the SERVER signs with a plain key has no contract behind it to
 // refuse a second one. These tests replay a lost reply, a crash at each step and
 // many workers at once against a fake chain and a throwaway Redis. No network.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeFunctionData, keccak256, parseAbi, toHex, hexToString } from "viem";
 import { HAS_REDIS, startRedis } from "./helpers/throwaway-redis";
@@ -130,13 +132,13 @@ const close = () => db.raw("SET", "payouts:server", '{"open":false}');
 const wipe = async () => { await db.raw("FLUSHALL"); await open(); };
 const restart = async () => { dead = false; crashAt = null; step = 0; await db.raw("DEL", `settle:lock:${ID}`); };
 
-/** Runs the real operator script once, with its own argv. */
-async function direct() {
+/** Runs the retired script once, the way a person would start it. Returns its exit code. */
+async function direct(): Promise<number> {
   vi.resetModules();
   const argv = process.argv;
   process.argv = ["node", "settle-direct.ts", TASK, "--live"];
-  let done = false;
-  const exit = vi.spyOn(process, "exit").mockImplementation((() => { done = true; }) as never);
+  let done = false, code = 0;
+  const exit = vi.spyOn(process, "exit").mockImplementation(((c?: number) => { done = true; code = c ?? 0; }) as never);
   try {
     const before = step;
     await import("../../scripts/settle-direct");
@@ -147,6 +149,7 @@ async function direct() {
       last = step;
     }
   } finally { process.argv = argv; exit.mockRestore(); }
+  return code;
 }
 
 beforeAll(async () => {
@@ -283,58 +286,35 @@ describe.skipIf(!HAS_REDIS)("the current worker", () => {
   });
 });
 
-describe.skipIf(!HAS_REDIS)("the direct payment script", () => {
-  it("D1 a lost reply, then a second run: one payment", async () => {
-    loseReply = true;
-    await direct();
-    expect(paid()).toBe(1);
-    await direct();
-    expect(paid()).toBe(1);
+describe.skipIf(!HAS_REDIS)("the retired direct payment script", () => {
+  const store = async () => JSON.stringify(await Promise.all((await db.raw("KEYS", "*") as string[]).sort().map(async (k) => [k, await db.raw("DUMP", k)])));
+  const favour = (more: object) => db.raw("SET", `task:${TASK}`, JSON.stringify({
+    id: TASK, description: "x", claimant: RECIPIENT, bountyUsdc: 2, status: "completed", pendingRelease: true, onChainId: null, ...more,
+  }));
+
+  it("D1 a favour with its own escrow gets no second payment from it", async () => {
+    await favour({ rewardType: "usdc-v2", escrowTxHash: "0xf", escrowV2Address: "0x" + "99".repeat(20), escrowV2Version: 4 });
+    const before = await store();
+    const code = await direct();
+    expect([paid(), await store(), code]).toEqual([0, before, 1]);
   });
 
-  it("D2 a stop at each step, then another run and the hourly worker: never two payments", async () => {
-    const counts: number[] = [];
-    for (const phase of ["before", "after"] as const) for (let n = 1; n < 20; n++) {
-      const task = await db.raw("GET", `task:${TASK}`);
-      await wipe(); await db.raw("SET", `task:${TASK}`, String(task).replace(/"settlementTx":"[^"]*"/, '"settlementTx":null').replace('"pendingRelease":false', '"pendingRelease":true'));
-      txs = []; nonce = 0; escrowStatus = 1; await restart();
-      crashAt = { step: n, phase };
-      await direct();
-      if (!dead) break;
-      await restart();
-      await direct();
-      await (await current()).releaseEscrow(ID, RECIPIENT);
-      counts.push(paid());
-    }
-    expect(counts.length).toBeGreaterThan(8);
-    expect(Math.max(...counts)).toBe(1);
-  });
-
-  it("D5 the script and the hourly worker at the same moment pay once", async () => {
-    const { releaseEscrow } = await current();
-    for (let i = 0; i < 10; i++) {
-      await db.raw("DEL", ROW, `settle:release:${ID}`); txs = []; nonce = 0; escrowStatus = 1;
-      await db.raw("SET", `task:${TASK}`, JSON.stringify({ id: TASK, description: "x", claimant: RECIPIENT, bountyUsdc: 2, status: "completed", pendingRelease: true, onChainId: ID }));
-      const late = new Promise((r) => setTimeout(r, i)).then(() => releaseEscrow(ID, RECIPIENT));
-      await Promise.all([direct(), late]);
-      await releaseEscrow(ID, RECIPIENT);
-      expect(paid()).toBeLessThanOrEqual(1);
+  it("D2 an old escrow, a listed favour and an unknown one get nothing either", async () => {
+    for (const more of [{ onChainId: ID }, { rewardType: "usdc" }]) for (const listed of [false, true]) {
+      await wipe(); await favour(more);
+      if (listed) await db.raw("SADD", "settle:needs-person", String(ID), `task:${TASK}`);
+      const before = await store();
+      const code = await direct();
+      expect([more, listed, paid(), await store(), code]).toEqual([more, listed, 0, before, 1]);
     }
   });
 
-  it("D3 a clean run pays, closes the favour and pays nothing the second time", async () => {
+  it("D3 it says why, and it cannot reach a key, a chain or a store", async () => {
+    const said = vi.mocked(console.error).mock.calls;
+    said.length = 0;
     await direct();
-    expect(paid()).toBe(1);
-    expect(await row(`task:${TASK}`)).toMatchObject({ pendingRelease: false, settlementTx: txs[0].hash });
-    expect(await row()).toMatchObject({ forwarded: true, forwardTx: txs[0].hash });
-    expect(await (await current()).releaseEscrow(ID, RECIPIENT)).toBe(txs[0].hash);
-    expect(paid()).toBe(1);
-  });
-
-  it("D4 it refuses a favour the escrow worker already paid or started", async () => {
-    await db.raw("SET", ROW, JSON.stringify({ released: true, forwarded: false, forwardTx: null, forwardRecipient: RECIPIENT }));
-    await direct();
-    expect(paid()).toBe(0);
+    expect(said.flat().join(" ")).toContain("second payment");
+    expect(readFileSync(resolve(__dirname, "../../scripts/settle-direct.ts"), "utf8")).not.toMatch(/process\.env|from "|require\(|import\(/);
   });
 });
 
@@ -430,16 +410,13 @@ describe.skipIf(!HAS_REDIS)("the server payout pause", () => {
     expect([paid(), await waiting()]).toEqual([1, []]);
   });
 
-  it("S4 the forward retry and the direct script wait, are listed, and pay once after opening", async () => {
+  it("S4 the forward retry waits, is listed, and pays once after opening", async () => {
     await close();
     await db.raw("SET", ROW, JSON.stringify({ released: true, forwarded: false, forwardTx: null, forwardRecipient: RECIPIENT }));
     await (await current()).retryForward(ID, RECIPIENT);
     expect([txs.length, await waiting()]).toEqual([0, [`escrow:${ID}`]]);
-    await db.raw("DEL", ROW, "payouts:waiting");
-    await direct();
-    expect([txs.length, await row(), await waiting()]).toEqual([0, null, [`escrow:${ID}`]]);
     await open();
-    await direct(); await direct(); await many();
+    await many(); await many();
     expect([paid(), await waiting()]).toEqual([1, []]);
   });
 
