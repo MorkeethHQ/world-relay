@@ -216,6 +216,12 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
     }
   });
 
+  it("prepare-undo refuses a store without favours: a hold there protects nothing", async () => {
+    await db.raw("FLUSHALL");
+    const before = await dump();
+    expect([await go("prepare-undo 501160a dpl_old --apply", "PREPARE UNDO"), await dump() === before, said.join(" ").includes("DO NOT UNDO"), said.join(" ").includes("rollback")]).toEqual([1, true, true, false]);
+  });
+
   const favour = (id: string, more: object) => Promise.all([db.raw("SADD", "task_ids", id), db.raw("SET", `task:${id}`, JSON.stringify({ id, description: `Favour ${id}`, claimant: HELPER, bountyUsdc: 2, pendingRelease: true, onChainId: null, ...more }))]);
   it("shows one list: every payment that can go out, and every one that needs a person, with the reason", async () => {
     await favour("a10", { onChainId: 10 }); // approved, on no list at all: the old count left it out
@@ -235,6 +241,16 @@ describe.skipIf(!HAS_REDIS)("the operator script", () => {
 
     expect(await go("open-helpers --apply", "OPEN 1 PAYMENTS")).toBe(1);
     expect(await go("open-helpers --apply", "OPEN 5 PAYMENTS")).toBe(0);
+  });
+  it("counts a payment that two favours share, and shows it to a person too", async () => {
+    // The hourly job asks for both favours, and the escrow pays once.
+    for (const first of [{ onChainId: 8 }, { onChainId: 8, settlementTx: HASH }, { onChainId: 8, pendingRelease: false }]) {
+      await favour("a0", first); said = [];
+      expect([await go("open-helpers --apply", "OPEN 0 PAYMENTS"), said.join("\n").includes("up to 1:")]).toEqual([1, true]);
+      said = []; await go("");
+      const text = said.join("\n"), person = text.slice(text.indexOf("For a person"));
+      expect([text.includes("Goes out when payouts open: up to 1\n  escrow:8"), person.includes("escrow:8"), person.includes("2 favours have this escrow")]).toEqual([true, true, true]);
+    }
   });
   it("opens for one favour, and for all only when that one is paid", async () => {
     await favour("a10", { onChainId: 10 });

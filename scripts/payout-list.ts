@@ -70,18 +70,21 @@ export async function heldPayments(db: Reader): Promise<Held[]> {
 
   const out: Held[] = [];
   for (const id of [...ids].sort((a, b) => Number(a) - Number(b))) {
-    const mine = all.filter((t) => t.onChainId != null && String(t.onChainId) === id), favour = mine[0] ?? null, row = rows.get(id);
-    const person = listed.has(id);
-    if (!person && (row?.forwarded || favour?.settlementTx)) continue; // paid. The hourly job only saves the number.
-    const stop = mine.length !== 1 ? (mine.length ? "more than one favour has this escrow" : "no favour belongs to this escrow")
-      : favour.settlementTx || row?.forwarded ? "it is paid already"
-      : !WALLET.test(favour.claimant ?? "") ? "the favour has no helper"
-      : favour.pendingRelease !== true ? "the favour is not marked as waiting for a payment, so the hourly job skips it"
+    const mine = all.filter((t) => t.onChainId != null && String(t.onChainId) === id), row = rows.get(id), person = listed.has(id);
+    /** Why the hourly job sends nothing for this favour, or null if it can. */
+    const stopOf = (t: Favour): string | null => t.settlementTx || row?.forwarded ? "it is paid already"
+      : !WALLET.test(t.claimant ?? "") ? "the favour has no helper"
+      : t.pendingRelease !== true ? "the favour is not marked as waiting for a payment, so the hourly job skips it"
       : row?.forwardTx === "needs-person" || (row && !row.forwardRecipient) ? why(id)
-      : row && row.forwardRecipient !== favour.claimant!.toLowerCase() ? "another helper is saved for this payment"
+      : row && row.forwardRecipient !== t.claimant!.toLowerCase() ? "another helper is saved for this payment"
       : person && [DEADLINE_PASSED, OTHER_WALLET].includes(why(id)) ? why(id)
       : null;
-    out.push({ ref: `escrow:${id}`, favour, sends: !stop, person: person || !!stop, why: stop ?? (person ? why(id) : "approved and not paid yet") });
+    // The job asks for each favour. If two share one escrow, one payment can still go out.
+    const favour = mine.find((t) => !stopOf(t)) ?? mine[0] ?? null, shared = mine.length > 1;
+    if (!person && (row?.forwarded || favour?.settlementTx)) continue; // paid. The hourly job only saves the number.
+    const stop = favour ? stopOf(favour) : "no favour belongs to this escrow";
+    const reason = stop ?? (person ? why(id) : "approved and not paid yet");
+    out.push({ ref: `escrow:${id}`, favour, sends: !stop, person: person || shared || !!stop, why: shared ? `${mine.length} favours have this escrow, and it can pay once. ${reason}` : reason });
   }
   for (const ref of waiting.filter((r) => !r.startsWith("escrow:")).sort()) {
     const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];

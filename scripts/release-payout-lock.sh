@@ -15,6 +15,9 @@ stop() { echo "STOP: $1"; exit 1; }
 source "$LOCK_SETTINGS"
 for v in FAVOUR_SETTINGS SCOPE VERDICTS STATE OLD_UNDO OLD_RELEASE GUARDED_RELEASE; do [[ -n "${!v:-}" ]] || stop "the private settings have no $v. Nothing was changed."; done
 export FAVOUR_SETTINGS
+unset KV_REST_API_URL KV_REST_API_TOKEN # only the settings file names the store, never a leftover in this window
+# A mark of the store address, never the address itself.
+store_mark() { local u; u="$(sed -n 's/^KV_REST_API_URL=//p' "$FAVOUR_SETTINGS" 2>/dev/null | tail -1 | tr -d "\r\"' ")"; [[ -n "$u" ]] && printf %s "$u" | shasum -a 256 | cut -d' ' -f1; }
 json() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 cd "$(dirname "$0")/.."
 ops() { node_modules/.bin/jiti scripts/payout-ops.ts "$@"; }
@@ -43,11 +46,14 @@ closed() { local now; now="$(ops)" || return 1; [[ $'\n'"$now"$'\n' == *$'\nPaym
 
 if [[ "${1:-}" == --undo ]]; then
   [[ -f "$STATE/before" ]] || stop "there is no record of a release, so nobody knows what to go back to."
-  read -r OLD OLD_DPL NEW <"$STATE/before"
-  [[ "$OLD" =~ ^[0-9a-f]{40}$ && "$OLD_DPL" =~ ^dpl_[A-Za-z0-9]+$ && "$NEW" =~ ^[0-9a-f]{40}$ ]] || stop "the record of the release is damaged."
-  LIVE="$(health)" || stop "the live app does not answer, so its version is unknown."
+  read -r OLD OLD_DPL NEW STORE <"$STATE/before"
+  [[ "$OLD" =~ ^[0-9a-f]{40}$ && "$OLD_DPL" =~ ^dpl_[A-Za-z0-9]+$ && "$NEW" =~ ^[0-9a-f]{40}$ && "$STORE" =~ ^[0-9a-f]{64}$ ]] || stop "the record of the release is damaged."
+  # An undo is needed most when the live page is broken, so the public repo counts then.
+  LIVE="$(health 2>/dev/null || true)"; [[ "$LIVE" =~ ^[0-9a-f]{40}$ ]] || LIVE="$(main_now || true)"
+  [[ -n "$LIVE" ]] || stop "neither the live app nor the public repo answers, so the version is unknown."
   [[ "$LIVE" != "$OLD" ]] || stop "the version from before the lock is live already."
   [[ "$LIVE" == "$NEW" ]] || stop "the live version is not the one this file released. Ask an agent for the right way back."
+  [[ "$(store_mark || true)" == "$STORE" ]] || stop "this computer names another store than at the release, so the old favours could not be held there. Ask an agent."
   [[ "$(deployment "$OLD_DPL" || true)" == "$OLD_DPL" ]] || stop "the deployment to go back to is not available."
   echo "Back to version ${OLD:0:7}, deployment $OLD_DPL. First payouts are closed and old favours are held."
   ops prepare-undo "$OLD" "$OLD_DPL" --apply || stop "prepare-undo did not finish, so nothing was rolled back. The lock is still live."
@@ -74,6 +80,9 @@ DPL="$(deployment "$SITE" || true)"
 echo "   Live now: version ${MAIN:0:7}, deployment $DPL. This is the way back."
 echo "3. Payouts to helpers are closed"
 closed || stop "payouts to helpers do not read as closed. Run payout-ops close-all first."
+STORE="$(store_mark || true)"; [[ -n "$STORE" ]] || stop "the settings name no store."
+# prepare-undo holds favours in the store of this computer. In another store the hold would protect nothing.
+[[ "$(node_modules/.bin/jiti scripts/payout-checklist.ts "$MAIN" 2>/dev/null || true)" =~ OK[[:space:]]+Same\ store ]] || stop "the store on this computer is not shown to be the live one, so an undo could not hold the old favours."
 grep -q "the payment lock went out" "$GUARDED_RELEASE" 2>/dev/null || stop "the guarded copy of the earlier release file is missing."
 echo "4. Your answer on the card"
 A="$(answer)"; echo "   ${A:-none yet}"
@@ -88,7 +97,7 @@ read -r -p "Type publish lock to continue: " a; [[ "$a" == "publish lock" ]] || 
 
 # The way back is written before the way forward.
 mkdir -p "$STATE/retired-undo"
-echo "$MAIN $DPL $WANT" >"$STATE/before"
+echo "$MAIN $DPL $WANT $STORE" >"$STATE/before"
 # The undo of the earlier release goes back without prepare-undo. Put it away, and
 # put a copy that refuses in its place. Turn both back if nothing goes out.
 moved=(); n=0

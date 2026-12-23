@@ -200,6 +200,7 @@ async function plan(args: string[], db: Store, chain: Chain): Promise<Change> {
     const kind = await chain.build(a);
     need(kind, "This Mac does not know that commit, so nobody can say what it does.");
     need(kind !== "old", "That build can pay twice. Go back no further than 501160a or 8158fe1.");
+    need((await favours(db)).length, "The store on this computer holds no favours, so it is not the live one. A hold here would protect nothing. DO NOT UNDO.");
     const ids = await oldFavours(db);
     return {
       say: `Close all payouts and hold ${ids.length} old favours, so build ${a.slice(0, 7)} cannot pay them.`, type: "PREPARE UNDO",

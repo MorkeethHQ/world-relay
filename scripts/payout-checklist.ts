@@ -77,10 +77,10 @@ export async function check(args: string[], db: Reader | null, look: Look, out: 
   if (!db) { bad++; out("STOP Store: this computer has no store settings, so nothing in it was read"); }
   else {
     await item("Same store as the live app", async () => {
-      const ids = (await db.smembers("task_ids")).map(String).filter((x) => /^[\w-]{8,}$/.test(x)).slice(0, 5);
+      const ids = (await db.smembers("task_ids")).map(String).filter((x) => /^[\w-]{8,}$/.test(x)).slice(0, 20);
       if (!ids.length) return [false, "the store here holds no favours"];
       let same = false; // a hidden favour answers 404 too, so ask for a few
-      for (const id of ids) same ||= (await live(`/api/tasks/${id}`)).status === 200;
+      for (const id of ids) if (!same) same = (await live(`/api/tasks/${id}`)).status === 200;
       return [same, same ? "the live app knows a favour from the store here" : "the live app does not know a favour from the store here"];
     });
     await item("Payments to helpers", async () => {

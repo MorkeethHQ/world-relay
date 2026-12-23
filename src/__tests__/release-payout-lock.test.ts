@@ -1,6 +1,7 @@
 // The release file of the payment lock, with a throwaway repo and stand-ins for
 // vercel, curl and the operator script. Nothing real is reached.
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,12 +9,13 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 
 const SOURCE = readFileSync(resolve(__dirname, "../../scripts/release-payout-lock.sh"), "utf8");
 let T: string, repo: string, old: string, lock: string, settings: string[];
+const STORE = 'KV_REST_API_URL="https://store.example.test"\n', MARK = createHash("sha256").update("https://store.example.test").digest("hex");
 const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...a], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const file = (name: string, text?: string) => { if (text !== undefined) writeFileSync(join(T, name), text); return existsSync(join(T, name)) ? readFileSync(join(T, name), "utf8") : null; };
 const bin = (name: string, body: string) => { writeFileSync(join(T, "bin", name), `#!/bin/bash\nT='${T}'\necho "${name} $*" >>"$T/calls"\n${body}\n`); chmodSync(join(T, "bin", name), 0o755); };
 const go = (args: string[], typed = "") => {
   file("calls", "");
-  const r = spawnSync("bash", [join(repo, "scripts/release-payout-lock.sh"), ...args], { input: typed, encoding: "utf8", env: { NODE_ENV: "test", HOME: T, PATH: `${T}/bin:/usr/bin:/bin`, LOCK_SETTINGS: join(T, "settings") } });
+  const r = spawnSync("bash", [join(repo, "scripts/release-payout-lock.sh"), ...args], { input: typed, encoding: "utf8", env: { NODE_ENV: "test", HOME: T, PATH: `${T}/bin:/usr/bin:/bin`, LOCK_SETTINGS: join(T, "settings"), KV_REST_API_URL: "https://left-over.example.test" } });
   return { code: r.status, out: r.stdout + r.stderr, calls: (file("calls") ?? "").split("\n").filter(Boolean) };
 };
 const main = () => execFileSync("git", ["rev-parse", "main"], { cwd: join(T, "origin.git"), encoding: "utf8" }).trim();
@@ -27,9 +29,9 @@ beforeEach(() => {
   const at = (from: RegExp, to: string) => { expect(script).toMatch(from); script = script.replace(from, to); };
   let script = SOURCE;
   at(/^SITE=.*$/m, "SITE=https://site.example.test");
-  settings = [`export PATH='${T}/bin:/usr/bin:/bin'`, `FAVOUR_SETTINGS='${T}/none'`, "SCOPE=team_fixture", `VERDICTS='${T}/verdicts'`, `STATE='${T}/state'`,
+  settings = [`export PATH='${T}/bin:/usr/bin:/bin'`, `FAVOUR_SETTINGS='${T}/store'`, "SCOPE=team_fixture", `VERDICTS='${T}/verdicts'`, `STATE='${T}/state'`,
     `OLD_UNDO=('${T}/ops/Tonight/Undo/Undo FAVOUR release.command' '${T}/ops/Undo FAVOUR release.command')`, `OLD_RELEASE='${T}/ops/release.sh'`, `GUARDED_RELEASE='${T}/guarded'`];
-  file("settings", settings.join("\n")); file("ops/release.sh", "earlier"); file("guarded", "the payment lock went out");
+  file("settings", settings.join("\n")); file("store", STORE); file("ops/release.sh", "earlier"); file("guarded", "the payment lock went out");
   at(/^PAUSE=5$/m, "PAUSE=0");
   at(/"\$WANT" 120 /, '"$WANT" 3 ');
   expect(script).not.toContain("world-relay.vercel.app");
@@ -42,7 +44,7 @@ beforeEach(() => {
   // The site follows the public repo, unless a rollback pinned it.
   bin("curl", `[[ "$*" == */api/health ]] || exit 0\nif [[ -f $T/pinned ]]; then r=$(cat $T/pinned); elif [[ -f $T/stuck ]]; then r=${old}; else r=$(git --git-dir=$T/origin.git rev-parse main); fi\necho "{\\"revision\\":\\"$r\\"}"`);
   bin("vercel", `case "$1" in inspect) if [[ "$2" == dpl_* ]]; then echo "id $2"; elif [[ -f $T/two ]]; then echo "id dpl_a dpl_b"; else echo "id dpl_live"; fi; echo "status Ready";; rollback) [[ -f $T/no-rollback ]] || echo ${old} >$T/pinned;; esac`);
-  writeFileSync(join(repo, "node_modules/.bin/jiti"), `#!/bin/bash\nT='${T}'\necho "ops $*" >>"$T/calls"\ncase "$2" in "") echo "Payments to helpers: $(cat $T/ops-closed)";; prepare-undo) read -r a; [[ "$a" == "PREPARE UNDO" ]] || exit 1; exit $(cat $T/busy 2>/dev/null || echo 0);; esac\n`);
+  writeFileSync(join(repo, "node_modules/.bin/jiti"), `#!/bin/bash\nT='${T}'\necho "ops $*" >>"$T/calls"\n[[ -z "$KV_REST_API_URL" ]] || exit 9\nif [[ "$1" == *payout-checklist.ts ]]; then [[ -f $T/other-store ]] && echo "STOP Same store as the live app: no" || echo "OK   Same store as the live app: yes"; exit 1; fi\ncase "$2" in "") echo "Payments to helpers: $(cat $T/ops-closed)";; prepare-undo) read -r a; [[ "$a" == "PREPARE UNDO" ]] || exit 1; exit $(cat $T/busy 2>/dev/null || echo 0);; esac\n`);
   chmodSync(join(repo, "node_modules/.bin/jiti"), 0o755);
 });
 afterEach(() => rmSync(T, { recursive: true, force: true }));
@@ -61,6 +63,8 @@ it("stops at each guard before anything changes", () => {
     ["unreviewed changes", "nobody reviewed", () => writeFileSync(join(repo, ".gitignore"), "node_modules\nx\n"), () => git("checkout", "-q", ".")],
     ["payouts open", "do not read as closed", () => file("ops-closed", "OPEN"), () => file("ops-closed", "closed")],
     ["open for one", "do not read as closed", () => file("ops-closed", "OPEN FOR ONE: escrow:8"), () => file("ops-closed", "closed")],
+    ["another store on this computer", "not shown to be the live one", () => file("other-store", ""), () => rmSync(join(T, "other-store"))],
+    ["no store address", "name no store", () => file("store", "X=1\n"), () => file("store", STORE)],
     ["no guarded copy", "guarded copy", () => file("guarded", "x"), () => file("guarded", "the payment lock went out")],
     ["no private file", "private start file", () => rmSync(join(T, "settings")), () => file("settings", settings.join("\n"))],
     ["a private value is missing", "have no SCOPE", () => file("settings", settings.filter((x) => !x.startsWith("SCOPE")).join("\n")), () => file("settings", settings.join("\n"))],
@@ -84,7 +88,7 @@ it("stops when the live code has a commit the lock does not have", () => {
 });
 it("releases, saves the exact way back first, and puts tonight's undo away", () => {
   const r = go([lock], "publish lock\n");
-  expect([r.code, main() === lock, undoFiles(), file("state/before")]).toEqual([0, true, [false, false], `${old} dpl_live ${lock}\n`]);
+  expect([r.code, main() === lock, undoFiles(), file("state/before")]).toEqual([0, true, [false, false], `${old} dpl_live ${lock} ${MARK}\n`]);
   expect([file("ops/release.sh"), file("state/retired-undo/release")]).toEqual(["the payment lock went out", "earlier"]);
   expect([changes(r.calls), file("state/retired-undo/1"), file("state/retired-undo/2")]).toEqual([[], "tonight's undo", "tonight's undo"]);
 });
@@ -96,7 +100,7 @@ it("a refused push leaves everything as it was", () => {
 it("a build that never goes live still leaves the exact way back", () => {
   file("stuck", "");
   const r = go([lock], "publish lock\n");
-  expect([r.code, r.out.includes("not live after 10 minutes"), file("state/before")]).toEqual([1, true, `${old} dpl_live ${lock}\n`]);
+  expect([r.code, r.out.includes("not live after 10 minutes"), file("state/before")]).toEqual([1, true, `${old} dpl_live ${lock} ${MARK}\n`]);
 }, 60_000);
 it("undo runs prepare-undo first, then names the exact deployment", () => {
   expect(go(["--undo"], "PREPARE UNDO\n").out).toContain("no record of a release");
@@ -112,4 +116,31 @@ it("undo rolls nothing back when prepare-undo stops, or when another version is 
   file("busy", "0"); file("pinned", "f".repeat(40));
   const other = go(["--undo"], "PREPARE UNDO\n");
   expect([other.code, changes(other.calls)]).toEqual([1, []]);
+});
+it("undo works when the live page is down or names no version, and prepare-undo still comes first", () => {
+  for (const page of ["exit 22", "echo '{\"revision\":null}'"]) {
+    go([lock], "publish lock\n");
+    bin("curl", `if [[ -f $T/pinned ]]; then echo "{\\"revision\\":\\"$(cat $T/pinned)\\"}"; else ${page}; fi`);
+    const r = go(["--undo"], "PREPARE UNDO\n");
+    expect([page, r.code, changes(r.calls)]).toEqual([page, 0, [`ops scripts/payout-ops.ts prepare-undo ${old} dpl_live --apply`, "vercel rollback dpl_live --scope team_fixture --yes"]]);
+    rmSync(join(T, "pinned"));
+  }
+});
+it("undo with the page down stops when the public repo holds another version, or does not answer", () => {
+  go([lock], "publish lock\n");
+  bin("curl", "exit 22");
+  git("commit", "-q", "--allow-empty", "-m", "later"); git("push", "-q", "origin", "main");
+  for (const why of ["not the one this file released", "neither the live app nor the public repo"]) {
+    const r = go(["--undo"], "PREPARE UNDO\n");
+    expect([r.out.includes(why), r.code, changes(r.calls)]).toEqual([true, 1, []]);
+    rmSync(join(T, "origin.git"), { recursive: true, force: true });
+  }
+});
+it("undo stops when this computer names another store than at the release", () => {
+  go([lock], "publish lock\n");
+  file("store", 'KV_REST_API_URL="https://copy.example.test"\n');
+  const r = go(["--undo"], "PREPARE UNDO\n");
+  expect([r.code, r.out.includes("another store"), changes(r.calls)]).toEqual([1, true, []]);
+  file("store", "KV_REST_API_URL=https://store.example.test\n"); // the same address, written without quotes
+  expect(go(["--undo"], "PREPARE UNDO\n").code).toBe(0);
 });
