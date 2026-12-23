@@ -119,6 +119,11 @@ export async function assertTaskCompletion(
   if (!wallet) return null;
 
   try {
+    // One bond per favour, reserved before sending. A failed or lost send stays
+    // reserved: the bond may be out, so a person decides, not a retry.
+    const reserved = await getRedis()?.set(`uma:attempt:${taskId}`, new Date().toISOString(), { nx: true });
+    if (!reserved) return null;
+
     const pub = getPublicClient();
     const claim = new TextEncoder().encode(
       `RELAY task ${taskId} was completed: "${description.slice(0, 100)}"`

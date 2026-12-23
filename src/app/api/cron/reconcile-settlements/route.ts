@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listTasks, markSettled } from "@/lib/store";
-import { releaseEscrow } from "@/lib/escrow";
+import { NEEDS_PERSON_SET, releaseEscrow } from "@/lib/escrow";
+import { getRedis } from "@/lib/redis";
 import { broadcastEvent } from "@/lib/sse";
 import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
@@ -123,7 +124,11 @@ export async function GET(req: NextRequest) {
     return { retried: 0, settled: 0 };
   });
 
+  // Payouts nobody may retry until a person has looked at the chain.
+  const needsPerson = await getRedis()?.smembers(NEEDS_PERSON_SET).catch(() => null) ?? null;
+
   return NextResponse.json({
+    needsPerson,
     checked: pending.length,
     settled: settled.length,
     settledTaskIds: settled,

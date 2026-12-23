@@ -260,6 +260,7 @@ async function saveSettlement(onChainId: number, state: SettlementState): Promis
   if (!redis) return;
   try {
     await redis.set(`settle:${onChainId}`, JSON.stringify(state));
+    if (state.forwarded) await redis.srem(NEEDS_PERSON_SET, String(onChainId));
   } catch (err) {
     console.error(`[Escrow] Failed to save settlement state for ${onChainId}:`, err);
   }
@@ -272,6 +273,30 @@ const USDC_TRANSFER_ABI = [{
   inputs: [{ name: "to", type: "address" }, { name: "amount", type: "uint256" }],
   outputs: [{ name: "", type: "bool" }],
 }] as const;
+
+// A transfer may already have left the wallet and no record says which one.
+// Nothing here can prove it did not, so nothing pays again: the row is held and
+// listed for a person. The older builds stop on this marker too, because it
+// never resolves to a receipt.
+export const FORWARD_NEEDS_PERSON = "needs-person";
+export const NEEDS_PERSON_SET = "settle:needs-person";
+
+async function holdForPerson(redis: NonNullable<ReturnType<typeof getRedis>>, onChainId: number): Promise<void> {
+  await redis.eval(`
+    local raw = redis.call('GET', KEYS[1])
+    if not raw then return 0 end
+    local row = cjson.decode(raw)
+    if row.forwarded then return 0 end
+    if row.forwardTx ~= ARGV[1] then
+      row.lastForwardTx = row.forwardTx
+      row.forwardTx = ARGV[1]
+      redis.call('SET', KEYS[1], cjson.encode(row))
+    end
+    redis.call('SADD', KEYS[2], ARGV[2])
+    return 1
+  `, [`settle:${onChainId}`, NEEDS_PERSON_SET], [FORWARD_NEEDS_PERSON, String(onChainId)]);
+  console.error(`[Escrow] Task ${onChainId}: an earlier transfer may have been sent. Held for a person, nothing sent.`);
+}
 
 // Forwards the payout (bounty minus fees) to the recipient and only returns a
 // success hash once the transfer is confirmed. On failure it leaves the
@@ -295,6 +320,10 @@ async function forwardPayout(
   const prior = typeof raw === "string" ? JSON.parse(raw) as SettlementState : raw;
   if (!prior?.released || (prior.forwardRecipient && prior.forwardRecipient !== recipient.toLowerCase())) return null;
   if (prior.forwarded) return prior.forwardTx;
+  if (prior.forwardTx === FORWARD_NEEDS_PERSON) {
+    await holdForPerson(redis, onChainId);
+    return null;
+  }
   if (prior.forwardTx) {
     try {
       const receipt = await pub.getTransactionReceipt({ hash: prior.forwardTx as `0x${string}` });
@@ -304,6 +333,12 @@ async function forwardPayout(
         return prior.forwardTx;
       }
       if (receipt.status !== "reverted") return null;
+      // A failed transfer can still succeed after a reorganisation. Replace it
+      // only once its block is final and still part of the chain.
+      const finalized = await pub.getBlock({ blockTag: "finalized" }).catch(() => null);
+      if (finalized?.number == null || receipt.blockNumber > finalized.number) return null;
+      const canonical = await pub.getBlock({ blockNumber: receipt.blockNumber }).catch(() => null);
+      if (!canonical?.hash || canonical.hash !== receipt.blockHash) return null;
     } catch {
       // Only rebroadcast the identical, already reserved transaction.
       if (prior.forwardBytes && prior.forwardSigner === wallet.account.address.toLowerCase() &&
@@ -312,6 +347,14 @@ async function forwardPayout(
       }
       return null;
     }
+  }
+  // Only this version saves the recipient, and it saves the signed transfer
+  // before sending. A row without it comes from the older worker, which sent
+  // first and saved second: a missing or failed hash there does not prove that
+  // no other transfer went out.
+  if (!prior.forwardRecipient) {
+    await holdForPerson(redis, onChainId);
+    return null;
   }
 
   try {

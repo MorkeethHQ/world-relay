@@ -38,7 +38,8 @@ it("records the legacy forward hash before sending and holds the retry when stat
   const recipient = "0x" + "34".repeat(20);
   const bytes = "0x11";
   const hash = keccak256(bytes);
-  db.value = '{"released":true,"forwarded":false,"forwardTx":null}';
+  // A row this version wrote: it names the recipient, so a missing hash means nothing was sent.
+  db.value = JSON.stringify({ released: true, forwarded: false, forwardTx: null, forwardRecipient: recipient });
   chain.readContract.mockImplementation(async ({ functionName }) => functionName === "getTask" ? { bounty: BigInt(1_000_000) } : BigInt(0));
   chain.prepareTransactionRequest.mockResolvedValue({});
   chain.signTransaction.mockResolvedValue(bytes);

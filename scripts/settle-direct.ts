@@ -11,6 +11,10 @@
  * escrow becomes refundable to the agent's internal balance via refund() after
  * the task deadline passes.
  *
+ * Pays at most once. Before sending it takes the same settle:{id} record the
+ * escrow worker uses, and never gives it back after a failure or a lost reply.
+ * A favour held that way needs a person to read the chain first.
+ *
  * Usage:
  *   npx tsx scripts/settle-direct.ts <taskId> [taskId...]          dry run
  *   npx tsx scripts/settle-direct.ts <taskId> [taskId...] --live   pay + mark settled
@@ -109,6 +113,12 @@ async function main() {
   if (balance < parseUnits(total.toString(), 6)) throw new Error("Insufficient USDC in relayer wallet");
 
   for (const task of eligible) {
+    // Same key and marker as src/lib/escrow.ts (FORWARD_NEEDS_PERSON).
+    const ref = task.onChainId ?? `task:${task.id}`;
+    const held = { released: true, forwarded: false, forwardTx: "needs-person", direct: task.id };
+    const mine = await redis.set(`settle:${ref}`, JSON.stringify(held), { nx: true });
+    if (!mine) { console.error(`HELD ${task.id}: a payment was already started or made. Check the chain. Nothing sent.`); continue; }
+    await redis.sadd("settle:needs-person", String(ref));
     const tx = await wallet.writeContract({
       address: USDC_ADDRESS, abi: ERC20_ABI, functionName: "transfer",
       args: [task.claimant as `0x${string}`, parseUnits(task.bountyUsdc.toString(), 6)],
@@ -118,6 +128,8 @@ async function main() {
       console.error(`TX REVERTED for ${task.id}: ${tx} — NOT marking settled`);
       continue;
     }
+    await redis.set(`settle:${ref}`, JSON.stringify({ ...held, forwarded: true, forwardTx: tx }));
+    await redis.srem("settle:needs-person", String(ref));
     // Same fields markSettled() sets, so the reconcile cron sees it as done.
     const raw = await redis.get(`task:${task.id}`);
     const fresh = (typeof raw === "string" ? JSON.parse(raw) : raw) as StoredTask;
