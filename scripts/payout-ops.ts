@@ -10,12 +10,18 @@
  *   npx tsx scripts/payout-ops.ts open-campaign <id> <build>   open one campaign for one build
  *   npx tsx scripts/payout-ops.ts first-nonce <payout wallet address>
  *   npx tsx scripts/payout-ops.ts paid <escrow id> <payment number>
- *   npx tsx scripts/payout-ops.ts not-paid <escrow id> <helper address>
- *   npx tsx scripts/payout-ops.ts checked <list entry>         take a bond, release or task entry off the list
+ *   npx tsx scripts/payout-ops.ts not-paid <escrow id> <helper address>   two typed lines, see below
+ *   npx tsx scripts/payout-ops.ts checked <list entry>         take a bond or release entry off the list
+ *
+ * not-paid is the only command that lets money go out again. It needs proof:
+ * every transaction the server wallet ever made, with no number missing and none
+ * still on its way, and no payment to this helper that another record does not
+ * explain. If anything cannot be read or proved, it refuses and the favour stays held.
  */
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { resolve } from "node:path";
-import { createPublicClient, decodeEventLog, erc20Abi, http, TransactionReceiptNotFoundError } from "viem";
+import { createPublicClient, decodeEventLog, decodeFunctionData, erc20Abi, http, keccak256, parseAbi, parseTransaction, TransactionReceiptNotFoundError, type Hex } from "viem";
 import { worldchain } from "viem/chains";
 import { SERVER_PAYOUTS_KEY, WAITING_KEY } from "../src/lib/server-payouts";
 import { NEEDS_PERSON_SET } from "../src/lib/needs-person";
@@ -25,6 +31,8 @@ import { CAMPAIGNS } from "../src/lib/campaigns";
 const USDC = "0x79A02482A880bCE3F13e09Da970dC34db4CD24d1";
 const HASH = /^0x[0-9a-fA-F]{64}$/, WALLET = /^0x[0-9a-fA-F]{40}$/;
 const LEGACY_RELEASED = 2;
+const RELEASE_ABI = parseAbi(["function releasePayment(uint256 id)"]);
+const EXPLORER = "https://worldchain-mainnet.explorer.alchemy.com/api";
 
 export type Store = {
   get(k: string): Promise<unknown>;
@@ -34,15 +42,21 @@ export type Store = {
   scan(cursor: string | number, o: { match: string; count: number }): Promise<[string | number, string[]]>;
   eval(s: string, keys: string[], args: string[]): Promise<unknown>;
 };
+/** One transaction the wallet signed, as the chain has it. */
+export type Sent = { nonce: number; hash: string; ok: boolean; to: string | null; input: string };
+/** Every read throws if it cannot tell. A failed read is never "not paid". */
 export type Chain = {
-  /** Null if the chain has no such payment or it failed for good. Throws if it cannot tell. */
-  finalTransfers(hash: string): Promise<Array<{ to: string; units: bigint }> | null>;
-  escrowStatus(id: number): Promise<number>;
+  /** Null if the chain has no such payment or it failed for good. */
+  finalTransfers(hash: string): Promise<Array<{ from: string; to: string; units: bigint }> | null>;
+  /** claimant is the server wallet that took the reward for the helper. payout is the reward after fees. */
+  escrow(id: number): Promise<{ address: string; status: number; claimant: string; bounty: bigint; payout: bigint }>;
+  /** What the wallet signed, and how many numbers it has used: final, latest and pending. */
+  history(wallet: string): Promise<{ sent: Sent[]; final: number; latest: number; pending: number }>;
   /** The next number, or null while a transaction of this wallet is still pending. */
   nextNonce(address: string): Promise<number | null>;
 };
-type Row = { released?: boolean; forwarded?: boolean; forwardTx?: string | null; lastForwardTx?: string | null; forwardRecipient?: string; forwardBytes?: string; direct?: string };
-type Change = { say: string; type: string; apply: () => Promise<boolean> };
+type Row = { released?: boolean; forwarded?: boolean; forwardTx?: string | null; lastForwardTx?: string | null; forwardRecipient?: string; forwardBytes?: string };
+type Change = { say: string; type: string; second?: { say: string; type: string }; apply: () => Promise<boolean> };
 class Refused extends Error {}
 
 const parse = <T,>(raw: unknown): T | null => {
@@ -51,12 +65,15 @@ const parse = <T,>(raw: unknown): T | null => {
 };
 const short = (a?: string | null) => (a ? `${a.slice(0, 6)}...${a.slice(-4)}` : "none");
 
-/** Writes only if the record is still the one that was shown. */
+/** Writes only if the record is still the one that was shown. The store client can
+ *  send one write twice. KEYS[3] marks this write as done, so the second is a yes. */
 const SWAP = `
+if redis.call('EXISTS', KEYS[3]) == 1 then return 1 end
 local now = redis.call('GET', KEYS[1]) or ''
 if now ~= ARGV[1] then return 0 end
 if ARGV[2] == '' then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1], ARGV[2]) end
 if ARGV[3] ~= '' then redis.call('SREM', KEYS[2], ARGV[3]) end
+redis.call('SET', KEYS[3], '1', 'EX', 600)
 return 1
 `;
 // Read as text inside the script, so a client that parses JSON cannot change it.
@@ -66,7 +83,59 @@ const text = async (db: Store, key: string) => {
   return (parse<{ v: string }>(raw)?.v) ?? "";
 };
 const swap = async (db: Store, key: string, before: string, after: string, listed = "") =>
-  Number(await db.eval(SWAP, [key, NEEDS_PERSON_SET], [before, after, listed])) === 1;
+  Number(await db.eval(SWAP, [key, NEEDS_PERSON_SET, `payouts:op:${randomUUID()}`], [before, after, listed])) === 1;
+
+type Favour = { id?: string; claimant?: string | null; bountyUsdc?: number; description?: string; settlementTx?: string | null; pendingRelease?: boolean; onChainId?: number | null };
+async function favours(db: Store): Promise<Favour[]> {
+  const all: Favour[] = [];
+  for (const id of (await db.smembers("task_ids")).map(String)) {
+    const t = parse<Favour>(await db.get(`task:${id}`));
+    if (t) all.push({ ...t, id });
+  }
+  return all;
+}
+async function rowsOf<T>(db: Store, match: string, each: (key: string, row: T) => void) {
+  let cursor: string | number = 0;
+  do {
+    const [next, keys] = await db.scan(cursor, { match, count: 200 });
+    cursor = next;
+    for (const key of keys) {
+      if (match === "settle:*" ? !/^settle:\d+$/.test(key) : !/:(state|payout):0x/.test(key)) continue;
+      const row = parse<T>(await db.get(key));
+      if (row) each(key, row);
+    }
+  } while (String(cursor) !== "0");
+}
+/** Payment number to the record that already explains it, without this favour's own record. */
+async function explained(db: Store, self: string, all: Favour[]): Promise<Map<string, string>> {
+  const by = new Map<string, string>();
+  const add = (h: unknown, name: string) => { if (typeof h === "string" && HASH.test(h)) by.set(h.toLowerCase(), name); };
+  for (const t of all) add(t.settlementTx, `favour ${t.id}`);
+  await rowsOf<Row>(db, "settle:*", (key, r) => { if (key !== self) for (const h of [r.forwardTx, r.lastForwardTx]) add(h, `escrow ${key.slice(7)}`); });
+  await rowsOf<{ payTx?: string; settledHash?: string; signed?: { hash?: string } }>(db, "unlock:*", (_, r) => {
+    for (const h of [r.payTx, r.settledHash, r.signed?.hash]) add(h, "a campaign payout");
+  });
+  return by;
+}
+/** The USDC payment inside a transaction, if it is one. */
+function payment(t: Sent): { to: string; units: bigint } | null {
+  if (t.to?.toLowerCase() !== USDC.toLowerCase()) return null;
+  try {
+    const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data: t.input as Hex });
+    if (functionName === "transfer") return { to: args[0].toLowerCase(), units: args[1] };
+    if (functionName === "transferFrom") return { to: args[1].toLowerCase(), units: args[2] };
+  } catch { /* another call */ }
+  return null;
+}
+function releases(t: Sent, escrow: string, id: number): boolean {
+  if (!t.ok || t.to?.toLowerCase() !== escrow.toLowerCase()) return false;
+  try { return decodeFunctionData({ abi: RELEASE_ABI, data: t.input as Hex }).args[0] === BigInt(id); } catch { return false; }
+}
+/** The number a saved signed transfer uses, or null if the bytes do not belong to it. */
+function numberOf(bytes: string | undefined, hash: string): number | null {
+  try { return bytes && keccak256(bytes as Hex) === hash.toLowerCase() ? parseTransaction(bytes as Hex).nonce ?? 0 : null; } catch { return null; }
+}
+const usdc = (units: bigint) => Number(units) / 1e6;
 
 const campaigns = () => CAMPAIGNS.filter((c) => c.unlock).map((c) => c.id);
 
@@ -89,7 +158,7 @@ async function status(db: Store, out: (s: string) => void) {
     const [next, keys] = await db.scan(cursor, { match: "settle:*", count: 200 });
     cursor = next;
     for (const key of keys) {
-      if (!/^settle:(\d+|task:.+)$/.test(key)) continue;
+      if (!/^settle:\d+$/.test(key)) continue;
       const row = parse<Row>(await db.get(key));
       if (!row || row.forwarded) continue;
       seen++;
@@ -142,32 +211,53 @@ async function plan(args: string[], db: Store, chain: Chain): Promise<Change> {
     need(/^\d+$/.test(a ?? ""), "Give the escrow id from the list.");
     const key = `settle:${a}`, before = await text(db, key), row = parse<Row>(before || null);
     need(!row?.forwarded, "This payment is already closed as paid.");
+    const all = await favours(db), mine = all.filter((t) => t.onChainId != null && String(t.onChainId) === a);
+    const favour = mine[0], helper = favour?.claimant?.toLowerCase() ?? "";
+    need(mine.length === 1 && WALLET.test(helper), "No single favour with a helper belongs to this escrow id.");
+    need(!favour.settlementTx, "This favour already has a saved payment.");
+    need(!row?.forwardRecipient || row.forwardRecipient === helper, "The saved helper is another person than the helper of this favour.");
     need(await text(db, `settle:lock:${a}`) === "", "A payment run holds this favour now. Try again in 3 minutes.");
+    const escrow = await chain.escrow(Number(a)), server = escrow.claimant.toLowerCase();
+    const known = await explained(db, key, all);
+    const name = `Favour ${a} "${(favour.description ?? "").slice(0, 40)}"`;
     if (cmd === "paid") {
       need(HASH.test(b ?? ""), "Give the full payment number from the chain.");
       const moved = await chain.finalTransfers(b);
       need(moved, "The chain does not show this payment as final and successful.");
       need(moved!.length === 1, "This payment does not hold exactly one USDC transfer.");
-      need(!row?.forwardRecipient || row.forwardRecipient === moved![0].to.toLowerCase(), "This payment went to another person than the saved helper.");
-      const after = { released: true, forwarded: false, forwardTx: b.toLowerCase(), forwardRecipient: moved![0].to.toLowerCase() };
+      const [{ from, to, units }] = moved!;
+      need(to.toLowerCase() === helper, "This payment went to another person than the helper of this favour.");
+      need(!known.has(b.toLowerCase()), `This payment already belongs to ${known.get(b.toLowerCase())}.`);
+      need(units >= escrow.payout && units <= escrow.bounty, `This payment is ${usdc(units)} USDC. The reward is ${usdc(escrow.bounty)} USDC, or ${usdc(escrow.payout)} after fees.`);
+      const after = { released: true, forwarded: false, forwardTx: b.toLowerCase(), forwardRecipient: helper };
       return {
-        say: `Favour ${a}: close as paid. ${Number(moved![0].units) / 1e6} USDC went to ${short(moved![0].to)}. Nothing is sent.`, type: `PAID ${a}`,
+        say: `${name}: close as paid. ${usdc(units)} USDC went to ${short(helper)} from ${from.toLowerCase() === server ? "the server wallet" : `another wallet, ${short(from)}`}. Nothing is sent.`, type: `PAID ${a}`,
         apply: () => swap(db, key, before, JSON.stringify(after), a),
       };
     }
     need(WALLET.test(b ?? ""), "Give the helper's address.");
-    need(!row?.forwardRecipient || row.forwardRecipient === b.toLowerCase(), "The saved helper is another person.");
-    need(!row?.forwardBytes, "A signed transfer is saved for this favour. It can still land, so it cannot be marked as not paid.");
+    need(b.toLowerCase() === helper, "This is not the helper of this favour.");
+    need(favour.pendingRelease === true, "This favour does not wait for a payment, so the hourly run would not send one.");
+    need(escrow.status === LEGACY_RELEASED, "The escrow does not show as released, so this record would be wrong.");
+    const { sent, final, latest, pending } = await chain.history(server);
+    need(final === latest && latest === pending, "The server wallet has a transaction that is not final yet. Try again later.");
+    need(sent.length === final && new Set(sent.map((t) => t.nonce)).size === final && sent.every((t) => t.nonce >= 0 && t.nonce < final),
+      "The history of the server wallet is not complete, so it proves nothing.");
+    need(sent.some((t) => releases(t, escrow.address, Number(a))), "The server wallet did not release this escrow, so its history does not show who paid.");
     for (const h of [row?.forwardTx, row?.lastForwardTx]) {
-      need(!h || !HASH.test(h) || !await chain.finalTransfers(h), "The chain shows a saved payment for this favour. Use paid instead.");
+      if (!h || !HASH.test(h)) continue;
+      const found = sent.find((t) => t.hash.toLowerCase() === h.toLowerCase());
+      need(!found?.ok, "The chain shows a saved payment for this favour. Use paid instead.");
+      if (found) continue; // on chain and failed for good
+      const number = numberOf(row?.forwardBytes, h);
+      need(number !== null && number < final, "The chain does not know a saved payment. It can still land, so this cannot be marked as not paid.");
     }
-    if (row?.direct) {
-      return { say: `Favour ${a}: the direct script did not pay. Clear its record so it can be paid ONCE more.`, type: `NOT PAID ${a}`, apply: () => swap(db, key, before, "", a) };
-    }
-    need(await chain.escrowStatus(Number(a)) === LEGACY_RELEASED, "The escrow does not show as released, so this record would be wrong.");
-    const after = { released: true, forwarded: false, forwardTx: null, forwardRecipient: b.toLowerCase() };
+    const other = sent.find((t) => t.ok && payment(t)?.to === helper && !known.has(t.hash.toLowerCase()));
+    need(!other, `The server wallet sent this helper ${other && usdc(payment(other)!.units)} USDC in ${other?.hash}, and no record explains it. If it is this favour, use paid.`);
+    const after = { released: true, forwarded: false, forwardTx: null, forwardRecipient: helper };
     return {
-      say: `Favour ${a}: not paid. The next hourly run can pay ${short(b)} ONCE, if payments to helpers are open.`, type: `NOT PAID ${a}`,
+      say: `${name}: not paid. All ${final} transactions of the server wallet were read. None is an unexplained payment to ${short(helper)}. The next hourly run can pay ${usdc(escrow.payout)} USDC ONCE, if payments to helpers are open.`, type: `NOT PAID ${a}`,
+      second: { say: "This lets money go out. If the helper already has it, they get it twice. Look up the helper on the explorer yourself first.", type: `PAY ${usdc(escrow.payout)} USDC TO ${helper.slice(-4)}` },
       apply: () => swap(db, key, before, JSON.stringify(after), a),
     };
   }
@@ -186,8 +276,11 @@ export async function run(argv: string[], db: Store, chain: Chain, out: (s: stri
   try {
     const change = await plan(args, db, chain);
     out(change.say);
+    if (change.second) out(change.second.say);
     if (!apply) { out("Dry run. Nothing changed. Add --apply to do it."); return 0; }
-    if ((await ask(`Type ${change.type} to confirm: `)).trim() !== change.type) { out("Not confirmed. Nothing changed."); return 1; }
+    for (const line of [change.type, ...(change.second ? [change.second.type] : [])]) {
+      if ((await ask(`Type ${line} to confirm: `)).trim() !== line) { out("Not confirmed. Nothing changed."); return 1; }
+    }
     if (!await change.apply()) { out("The record changed while you were reading. Nothing changed. Run it again."); return 1; }
     out("Done. The state now:");
     await status(db, out);
@@ -214,15 +307,40 @@ function liveChain(): Chain {
       return receipt.logs.filter((l) => l.address.toLowerCase() === USDC.toLowerCase()).flatMap((l) => {
         try {
           const e = decodeEventLog({ abi: erc20Abi, data: l.data, topics: l.topics });
-          return e.eventName === "Transfer" ? [{ to: e.args.to, units: e.args.value }] : [];
+          return e.eventName === "Transfer" ? [{ from: e.args.from, to: e.args.to, units: e.args.value }] : [];
         } catch { return []; }
       });
     },
-    async escrowStatus(id) {
-      const { getEscrowTask } = await import("../src/lib/escrow");
+    async escrow(id) {
+      const { ESCROW_ADDRESS, getEscrowTask } = await import("../src/lib/escrow");
       const task = await getEscrowTask(id);
       if (!task) throw new Error("the escrow could not be read");
-      return Number(task.status);
+      const rate = (functionName: "feeRate" | "communityRate") => pub.readContract({
+        address: ESCROW_ADDRESS, abi: parseAbi(["function feeRate() view returns (uint256)", "function communityRate() view returns (uint256)"]), functionName });
+      const [fee, community] = [await rate("feeRate"), await rate("communityRate")], full = BigInt(10000);
+      return { address: ESCROW_ADDRESS, status: Number(task.status), claimant: task.claimant, bounty: task.bounty,
+        payout: task.bounty - (task.bounty * fee) / full - (task.bounty * community) / full };
+    },
+    // Public reads only. The explorer names the transactions, the wallet's own
+    // count on the chain proves that none is missing.
+    async history(wallet) {
+      const address = wallet as Hex, count = (o: object) => pub.getTransactionCount({ address, ...o } as never);
+      const block = await pub.getBlock({ blockTag: "finalized" });
+      const [final, latest, pending] = [await count({ blockNumber: block.number }), await count({ blockTag: "latest" }), await count({ blockTag: "pending" })];
+      const sent = new Map<number, Sent>();
+      for (let page = 1; page <= 10; page++) {
+        const reply = await fetch(`${EXPLORER}?module=account&action=txlist&address=${wallet}&startblock=0&endblock=${block.number}&sort=asc&page=${page}&offset=1000`);
+        if (!reply.ok) throw new Error("the explorer did not answer");
+        const { result } = await reply.json() as { result: Array<Record<string, string>> };
+        if (!Array.isArray(result)) throw new Error("the explorer answer was not a list");
+        for (const t of result) {
+          if (t.from?.toLowerCase() !== wallet.toLowerCase()) continue;
+          if (!HASH.test(t.hash) || !/^\d+$/.test(t.nonce) || !/^0x/.test(t.input) || !/^[01]$/.test(t.isError)) throw new Error("the explorer answer has another form");
+          sent.set(Number(t.nonce), { nonce: Number(t.nonce), hash: t.hash, ok: t.isError === "0", to: t.to || null, input: t.input });
+        }
+        if (result.length < 1000) break;
+      }
+      return { sent: [...sent.values()], final, latest, pending };
     },
     async nextNonce(address) {
       const [latest, pending] = await Promise.all((["latest", "pending"] as const).map((blockTag) =>
