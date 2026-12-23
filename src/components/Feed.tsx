@@ -80,6 +80,7 @@ import { ProjectReviewCampaign } from "@/components/ProjectReviewCampaign";
 import { PROJECT_PROOF_ENTRY, isProjectProofEntry } from "@/lib/project-review-campaign";
 import { PENDING_WELCOME_KEY } from "@/components/Onboarding";
 import { threadSpeaker } from "@/lib/thread";
+import { PAYOUT_WAITING_TEXT } from "@/lib/payout-waiting-text";
 import { closedMoney, simplePaymentStep, type ChainEscrow } from "@/lib/simple-payment";
 import { worldAppUrl } from "@/lib/world-app-link";
 
@@ -3170,7 +3171,7 @@ function SubmitProof({
   const [mediaBusy, setMediaBusy] = useState(false);
   useEffect(() => { setMediaSelection({ scope: mediaScope, images: [] }); setMediaBusy(false); }, [mediaScope]);
   const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState<{ verdict: string; reasoning: string; locationVerified?: boolean; distanceKm?: number; escrowReleaseTxHash?: string | null; nextAction?: string | null; pointsAwarded?: number | null; streakBonus?: number; tip?: string | null; proofSaved?: ProofSaved } | null>(null);
+  const [result, setResult] = useState<{ verdict: string; reasoning: string; locationVerified?: boolean; distanceKm?: number; escrowReleaseTxHash?: string | null; payoutWaiting?: boolean; nextAction?: string | null; pointsAwarded?: number | null; streakBonus?: number; tip?: string | null; proofSaved?: ProofSaved } | null>(null);
   const [proofCoords, setProofCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [precheckState, setPrecheckState] = useState<ProofPrecheckState | null>(null);
   const firstProofImage = images[0]?.base64 ?? null;
@@ -3280,6 +3281,7 @@ function SubmitProof({
         locationVerified: data.locationVerified,
         distanceKm: data.distanceKm,
         escrowReleaseTxHash: data.escrowReleaseTxHash || null,
+        payoutWaiting: data.payoutWaiting === true,
         pointsAwarded: typeof data.pointsAwarded === "number" ? data.pointsAwarded : null,
         streakBonus: typeof data.streakBonus === "number" ? data.streakBonus : 0,
       });
@@ -3687,6 +3689,8 @@ function SubmitProof({
                     </svg>
                     ${task.bountyUsdc} USDC sent! View transaction
                   </a>
+                ) : result.payoutWaiting ? (
+                  <p className="font-semibold text-sm text-gray-700">{PAYOUT_WAITING_TEXT}</p>
                 ) : task.escrowTxHash ? (
                   <p className="text-sm font-semibold text-warning-600 flex items-center gap-2">
                     <span className="w-3 h-3 border-2 border-warning-500 border-t-transparent rounded-full animate-spin" />
@@ -3975,6 +3979,7 @@ function TaskDetail({
   const isFlagged = currentTask.verificationResult?.verdict === "flag" && currentTask.status === "claimed";
   const hasFollowUp = currentTask.aiFollowUp?.status === "pending";
   const paymentStep = simplePaymentStep(currentTask, userId);
+  const payoutWaiting = (currentTask as Task & { payoutWaiting?: boolean }).payoutWaiting === true;
   const messagesEndRef = useCallback((node: HTMLDivElement | null) => {
     node?.scrollIntoView({ behavior: "smooth" });
   }, []);
@@ -4150,6 +4155,10 @@ function TaskDetail({
         {/* Lifecycle timeline */}
         <TaskTimeline task={currentTask} />
 
+        {payoutWaiting && currentTask.rewardType !== "usdc-v2" && (
+          <p role="status" className="bg-white border border-gray-200 rounded-2xl p-4 text-sm text-gray-900">{PAYOUT_WAITING_TEXT}</p>
+        )}
+
         {currentTask.rewardType === "usdc-v2" && paymentStep && (
           <section aria-label="Payment" className="bg-white border border-gray-200 rounded-2xl p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
@@ -4187,7 +4196,9 @@ function TaskDetail({
             )}
             {paymentStep === "wait" && (
               <p className="text-xs text-gray-500">
-                {isClaimant && !currentTask.escrowTxHash
+                {payoutWaiting
+                  ? PAYOUT_WAITING_TEXT
+                  : isClaimant && !currentTask.escrowTxHash
                   ? "Accepted. Wait until the poster secures the payment before you start."
                   : isClaimant && currentTask.pendingRelease
                     ? "Proof accepted. Waiting for the poster to pay."

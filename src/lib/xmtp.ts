@@ -10,6 +10,8 @@ function amountLabel(bountyUsdc: number, rewardType: RewardType): string {
   return rewardType === "points" ? `${Math.round(bountyUsdc)} pts` : `$${bountyUsdc} USDC`;
 }
 import { getRedis } from "./redis";
+import { PAYOUT_WAITING_TEXT } from "./payout-waiting-text";
+import { serverPayoutsOpen } from "./server-payouts";
 import { processIncomingMessage } from "./xmtp-commands";
 import { processAgentQuery } from "./xmtp-agent";
 
@@ -237,6 +239,11 @@ export async function postProofSubmitted(taskId: string, claim: ClaimTag, proofN
   await postToThread(taskId, claim, `Proof submitted${proofNote ? `: "${proofNote}"` : ""}\nVerifying...`);
 }
 
+// "usdc" is the rail the server pays. On "usdc-v2" the poster pays.
+async function serverPaymentWaits(rewardType: RewardType): Promise<boolean> {
+  return rewardType === "usdc" && !await serverPayoutsOpen();
+}
+
 export async function postVerificationResult(
   taskId: string,
   claim: ClaimTag,
@@ -250,7 +257,7 @@ export async function postVerificationResult(
   const amt = amountLabel(bountyUsdc, rewardType);
   const heldAmt = rewardType === "points" ? `${Math.round(bountyUsdc)} pts` : `$${bountyUsdc}`;
   if (verdict === "pass") {
-    await postToThread(taskId, claim, `✅ Verified${pct}\n${reasoning}\n\n${amt} releasing to runner.`);
+    await postToThread(taskId, claim, `✅ Verified${pct}\n${reasoning}\n\n${await serverPaymentWaits(rewardType) ? PAYOUT_WAITING_TEXT : `${amt} releasing to runner.`}`);
   } else if (verdict === "flag") {
     await postToThread(taskId, claim, `⚠️ Flagged for review${pct}\n${reasoning}\n\n${heldAmt} held until resolved.`);
   } else {
@@ -289,7 +296,7 @@ export async function postReEvaluationResult(
   const pct = confidence ? ` (${Math.round(confidence * 100)}%)` : "";
   const amt = amountLabel(bountyUsdc, rewardType);
   await postToThread(taskId, claim, `${icon} ${label}${pct}\n${reasoning}${
-    verdict === "pass" ? `\n\n${amt} → runner. Payment releasing.` :
+    verdict === "pass" ? `\n\n${await serverPaymentWaits(rewardType) ? PAYOUT_WAITING_TEXT : `${amt} → runner. Payment releasing.`}` :
     verdict === "flag" ? `\n\nApprove or reject this proof manually.` :
     `\n\nTask reopened. ${amt} returned.`
   }`);

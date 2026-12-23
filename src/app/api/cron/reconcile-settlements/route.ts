@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listTasks, markSettled } from "@/lib/store";
-import { releaseEscrow } from "@/lib/escrow";
+import { releaseEscrow, resolveDon } from "@/lib/escrow";
 import { NEEDS_PERSON_SET } from "@/lib/needs-person";
+import { serverPayoutsOpen, waitingPayouts } from "@/lib/server-payouts";
 import { getRedis } from "@/lib/redis";
 import { broadcastEvent } from "@/lib/sse";
 import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { postSettlementConfirmation } from "@/lib/xmtp";
 import { reconcileBoundRelease } from "@/app/api/escrow-v2/reconcile-release";
-import { isV4Task, reconcileV4Release } from "@/app/api/escrow-v2/v4";
+import { isV4Task, payWaitingRelease, reconcileV4Release } from "@/app/api/escrow-v2/v4";
 import { claimTag, hasEscrowBinding, hasPaymentApproval } from "@/lib/claim-epoch";
 import { recoverReleasedFunding, resolveFundingTarget } from "@/lib/escrow-funding-target";
 import { retryPendingUnlocks } from "@/lib/campaign-unlock";
@@ -86,6 +87,29 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  // Bets and operator releases the pause held. Old escrows are in the loop above.
+  const payoutsOpen = await serverPayoutsOpen();
+  if (payoutsOpen) {
+    for (const [ref, held] of Object.entries(await waitingPayouts().catch(() => ({} as Awaited<ReturnType<typeof waitingPayouts>>)))) {
+      const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
+      try {
+        if (kind === "pots") {
+          (await payWaitingRelease(id, held.proofSubmissionId) ? settled : stillPending).push(id);
+        } else if (kind === "don" && typeof held.verified === "boolean") {
+          const hash = await resolveDon(Number(id), held.verified);
+          const task = tasks.find((t) => t.donOnChainId === Number(id));
+          (hash ? settled : stillPending).push(task?.id ?? ref);
+          if (hash && held.verified && task?.claimant) {
+            addNotification({ userId: task.claimant, type: "payment_released", title: "Payment released!", body: "Your winnings were sent to your wallet.", taskId: task.id }).catch(console.error);
+          }
+        }
+      } catch (error) {
+        console.error("[Reconcile] waiting payout failed:", ref, error);
+        stillPending.push(id);
+      }
+    }
+  }
+
   // These rails reconcile already-confirmed chain state. This never initiates a payout.
   const newer = tasks.filter((task) => task.rewardType === "usdc-v2" &&
     !task.settlementTx && !task.escrowV2RefundTx);
@@ -129,6 +153,8 @@ export async function GET(req: NextRequest) {
   const needsPerson = await getRedis()?.smembers(NEEDS_PERSON_SET).catch(() => null) ?? null;
 
   return NextResponse.json({
+    payoutsOpen,
+    waiting: await waitingPayouts().then(Object.keys).catch(() => null),
     needsPerson,
     checked: pending.length,
     settled: settled.length,

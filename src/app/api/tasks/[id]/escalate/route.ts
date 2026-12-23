@@ -3,7 +3,11 @@ import { getTask } from "@/lib/store";
 import { assertTaskCompletion, disputeTaskAssertion, settleTaskAssertion, getUmaDisputeState, isUmaEnabled } from "@/lib/uma-oracle";
 import { broadcastEvent } from "@/lib/sse";
 import { rateLimit, getClientIp } from "@/lib/rate-limit";
+import { serverPayoutsOpen } from "@/lib/server-payouts";
 import { addressMatches, getAuthedAddress } from "@/lib/session";
+
+// A bond is not a payout, so it is not queued. The person can ask again.
+const pausedText = "Outside review is paused right now. Nothing was sent and your proof is unchanged. Please try again later.";
 
 export async function GET(
   req: NextRequest,
@@ -59,6 +63,7 @@ export async function POST(
       return NextResponse.json({ error: "Can only escalate flagged tasks" }, { status: 400 });
     }
 
+    if (!await serverPayoutsOpen()) return NextResponse.json({ paused: true, message: pausedText });
     const result = await assertTaskCompletion(id, task.description, actor);
     if (!result) {
       return NextResponse.json({ error: "Failed to submit assertion" }, { status: 500 });
@@ -84,6 +89,7 @@ export async function POST(
       return NextResponse.json({ error: "Only the poster can dispute" }, { status: 403 });
     }
 
+    if (!await serverPayoutsOpen()) return NextResponse.json({ paused: true, message: pausedText });
     const result = await disputeTaskAssertion(id, actor);
     if (!result) {
       return NextResponse.json({ error: "Failed to dispute — no active assertion or already disputed" }, { status: 400 });

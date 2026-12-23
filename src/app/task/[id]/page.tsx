@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { PAYOUT_WAITING_TEXT } from "@/lib/payout-waiting-text";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import type { Task, VerificationResult, AiFollowUp } from "@/lib/types";
@@ -1311,7 +1312,7 @@ type UmaState = {
 function DisputeActions({ task, viewer, onAction }: { task: Task; viewer: string | null; onAction: () => void }) {
   const [acting, setActing] = useState<string | null>(null);
   const [umaState, setUmaState] = useState<UmaState | null>(null);
-  const [result, setResult] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [result, setResult] = useState<{ type: "success" | "error" | "info"; message: string } | null>(null);
 
   useEffect(() => {
     fetch(`/api/tasks/${task.id}/escalate`)
@@ -1385,6 +1386,7 @@ function DisputeActions({ task, viewer, onAction }: { task: Task; viewer: string
       }), viewer);
       if (res.ok) {
         const data = await res.json();
+        if (data.paused) { setResult({ type: "info", message: data.message }); return; }
         setResult({ type: "success", message: `Escalated to UMA Oracle. Challenge window: ${data.challengeWindow}` });
         setUmaState((prev) => prev ? { ...prev, dispute: { assertionId: data.assertionId, status: "asserted", asserter: task.claimant!, disputer: null, bondUsdc: 5, expirationTime: Math.floor(Date.now() / 1000) + 7200 } } : prev);
       } else {
@@ -1532,6 +1534,7 @@ function DisputeActions({ task, viewer, onAction }: { task: Task; viewer: string
       {/* Result feedback */}
       {result && (
         <div className={`mx-4 mb-4 px-3 py-2 rounded-xl text-xs font-medium ${
+          result.type === "info" ? "bg-gray-50 text-gray-700 border border-gray-200" :
           result.type === "success" ? "bg-green-500/10 text-green-400 border border-green-500/20" : "bg-red-500/10 text-red-400 border border-red-500/20"
         }`}>
           {result.message}
@@ -1917,6 +1920,10 @@ export default function TaskDetailPage() {
         )}
 
         <h1 className="favour-task-heading text-gray-900">{task.description}</h1>
+
+        {(task as Task & { payoutWaiting?: boolean }).payoutWaiting && (
+          <p role="status" className="bg-white border border-gray-200 rounded-2xl p-4 text-sm text-gray-900">{PAYOUT_WAITING_TEXT}</p>
+        )}
 
         {task.rewardType === "usdc-v2" && (!paidProjectReview || !hasProof) && !["cancelled", "failed"].includes(task.status) && (
           <EscrowV2Panel task={task} onAction={fetchData} />

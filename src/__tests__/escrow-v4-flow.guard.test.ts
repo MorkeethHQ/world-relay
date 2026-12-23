@@ -14,7 +14,7 @@
  *
  * Chain reads/writes are mocked at the module boundary; route logic, ids and builders are real.
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { decodeFunctionData } from "viem";
 import { NextRequest } from "next/server";
 
@@ -87,6 +87,13 @@ vi.mock("@/lib/favour-pots", async (importOriginal) => {
     }),
   };
 });
+
+const pause = vi.hoisted(() => ({ open: true, parked: new Map<string, Record<string, unknown>>() }));
+vi.mock("@/lib/server-payouts", () => ({
+  serverPayoutsOpen: async () => pause.open,
+  parkPayout: async (ref: string, data: Record<string, unknown>) => { if (!pause.parked.has(ref)) pause.parked.set(ref, data); return true; },
+  unparkPayout: async (ref: string) => { pause.parked.delete(ref); },
+}));
 
 type StoredTask = Record<string, unknown> & { id: string };
 const tasks = new Map<string, StoredTask>();
@@ -378,6 +385,60 @@ describe("D. release", () => {
     expect(chain.released).toEqual([{ id: favourIdFor(POSTER, "fav-1"), to: HELPER }]);
     expect(recordCompletion).toHaveBeenCalledTimes(1);
     expect(chain.withdrawn).toBe(1);
+  });
+
+  describe("while server payouts are paused", () => {
+    const release = () => post({ action: "review-release", taskId: "fav-1", secret: "s3cret-admin", proofSubmissionId: "approved-proof" });
+    beforeEach(() => { pause.open = false; pause.parked.clear(); seed(pinned); chain.favour = funded(); });
+    afterEach(() => { pause.open = true; });
+
+    it("the operator release is listed, sends nothing, and pays once after opening", async () => {
+      const { payWaitingRelease } = await import("@/app/api/escrow-v2/v4");
+      for (let i = 0; i < 3; i++) {
+        const res = await release();
+        expect([res.status, (await res.json()).released]).toEqual([202, false]);
+      }
+      expect([chain.released.length, [...pause.parked.keys()]]).toEqual([0, ["pots:fav-1"]]);
+      expect(tasks.get("fav-1")?.settlementTx).toBeFalsy();
+      pause.open = true;
+      expect(await payWaitingRelease("fav-1", "approved-proof")).toBe(true);
+      expect(await payWaitingRelease("fav-1", "approved-proof")).toBe(true); // already paid: only reads
+      expect([chain.released.length, pause.parked.size]).toEqual([1, 0]);
+    });
+
+    it("a waiting release whose send landed but lost its reply is booked, not sent again", async () => {
+      const { payWaitingRelease } = await import("@/app/api/escrow-v2/v4");
+      await release();
+      pause.open = true;
+      const pots = await import("@/lib/favour-pots");
+      vi.mocked(pots.serverReleaseFavour).mockRejectedValueOnce(new Error("reply lost"));
+      await expect(payWaitingRelease("fav-1", "approved-proof")).rejects.toThrow("reply lost");
+      expect(pause.parked.size).toBe(1);
+      chain.favour = funded({ status: 2 });
+      chain.eventTx = TX;
+      expect(await payWaitingRelease("fav-1", "approved-proof")).toBe(true);
+      expect([chain.released.length, pause.parked.size]).toEqual([0, 0]);
+    });
+
+    it("a waiting release never pays a proof the operator did not approve, and an unread chain keeps it", async () => {
+      const { payWaitingRelease } = await import("@/app/api/escrow-v2/v4");
+      await release();
+      pause.open = true;
+      chain.readFails = true;
+      expect(await payWaitingRelease("fav-1", "approved-proof")).toBe(false);
+      expect(pause.parked.size).toBe(1);
+      chain.readFails = false;
+      Object.assign(tasks.get("fav-1")!, { proofSubmissionId: "another-proof" });
+      expect(await payWaitingRelease("fav-1", "approved-proof")).toBe(false);
+      expect(chain.released.length).toBe(0);
+    });
+
+    it("the poster can still pay from their own wallet and reclaim after the deadline", async () => {
+      const pay = await post({ action: "prepare-release", taskId: "fav-1", poster: POSTER, recipient: HELPER, proofSubmissionId: "approved-proof" });
+      expect((await pay.json()).payload).toBeTruthy();
+      chain.favour = funded({ deadline: BigInt(Math.floor(Date.now() / 1000) - 10) });
+      expect((await (await post({ action: "prepare-refund", taskId: "fav-1" })).json()).payload).toBeTruthy();
+    });
   });
 
   it("reports a confirmed payout without accepted proof as needing reconciliation", async () => {

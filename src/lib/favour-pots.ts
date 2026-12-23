@@ -1,5 +1,6 @@
 import { scanEscrowEvent } from "./escrow-event-scan";
 import { refundRetryReady } from "./escrow-refund-attempt";
+import { serverPayoutsOpen } from "./server-payouts";
 import { campaignPayoutsHeld, campaignPayoutHoldMessage } from "./campaign-payout-hold";
 /**
  * FavourPots rail (version 4): FAVOUR v3 money on World Chain mainnet.
@@ -408,6 +409,7 @@ export async function serverPayFromPot(
 
 /** Server releases a single favour as the releaser the funder named at fund time. */
 export async function serverReleaseFavour(id: `0x${string}`, recipient: `0x${string}`, address: `0x${string}`): Promise<string> {
+  if (!await serverPayoutsOpen()) throw new Error("Payouts are paused. No payment was sent.");
   return writeAndWait("releaseFavour", [id, recipient], address);
 }
 

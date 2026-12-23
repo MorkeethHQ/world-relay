@@ -12,6 +12,9 @@ import { postAttestation } from "@/lib/attestation";
 import { recordCompletion, recordFailure } from "@/lib/reputation";
 import { fireWebhook } from "@/lib/webhooks";
 import { releaseEscrow } from "@/lib/escrow";
+import { addNotification } from "@/lib/notifications-store";
+import { PAYOUT_WAITING_TEXT } from "@/lib/payout-waiting-text";
+import { isPayoutWaiting } from "@/lib/server-payouts";
 import { broadcastEvent } from "@/lib/sse";
 import { hasPrivateProof, isHiddenTask } from "@/lib/task-visibility";
 import { toApiTask } from "@/lib/task-serializer";
@@ -114,6 +117,9 @@ export async function POST(
         await markSettled(id, releaseTx).catch(console.error);
       } else {
         await markSettlementPending(id).catch(console.error);
+        if (await isPayoutWaiting(task)) {
+          addNotification({ userId: task.claimant, type: "verified", title: "Payment waiting", body: PAYOUT_WAITING_TEXT, taskId: id }).catch(console.error);
+        }
         console.error(`[Escrow] Dispute release for task ${id} did not settle (onChainId=${task.onChainId}), flagged pendingRelease`);
       }
     }

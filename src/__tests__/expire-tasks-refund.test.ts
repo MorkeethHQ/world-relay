@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   markRefund: vi.fn(),
   expire: vi.fn(),
   resolve: vi.fn(),
+  parked: "",
 }));
 vi.mock("@/lib/store", () => ({
   listTasks: state.list,
@@ -15,7 +16,10 @@ vi.mock("@/lib/store", () => ({
   expireOpenTask: state.expire,
 }));
 vi.mock("@/lib/redis", () => ({
-  getRedis: () => ({ set: async (_: string, row: string) => { state.stored = JSON.parse(row); } }),
+  getRedis: () => ({
+    set: async (_: string, row: string) => { state.stored = JSON.parse(row); },
+    hget: async (_: string, ref: string) => (ref === state.parked ? "{}" : null),
+  }),
 }));
 vi.mock("@/app/api/escrow-v2/v4", () => ({ refundExpiredV4: async () => ({ txHash: "confirmed-mock" }) }));
 vi.mock("@/lib/escrow", () => ({ refundEscrow: vi.fn() }));
@@ -52,6 +56,18 @@ it("keeps the confirmed refund when an old open task is also a candidate for arc
   expect(response.status).toBe(200);
   expect(state.stored).toMatchObject({ status: "expired", escrowV2RefundTx: "confirmed-mock" });
   expect((await response.json()).escrowV2Swept).toEqual(["fixture"]);
+});
+
+it("does not sweep a payment the payout pause holds back to the poster", async () => {
+  vi.stubEnv("CRON_SECRET", "local-cron-fixture");
+  state.parked = "pots:fixture";
+  state.markRefund.mockClear();
+  state.list.mockResolvedValueOnce([{ ...state.task, status: "completed" }]);
+  try {
+    const response = await GET(new NextRequest("http://localhost/api/cron/expire-tasks", { headers: { authorization: "Bearer local-cron-fixture" } }));
+    expect((await response.json()).escrowV2Swept).toEqual([]);
+    expect(state.markRefund).not.toHaveBeenCalled();
+  } finally { state.parked = ""; }
 });
 
 it("reports task index failure as a failed sweep", async () => {

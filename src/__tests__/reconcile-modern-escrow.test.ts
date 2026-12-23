@@ -6,6 +6,9 @@ const fixtures = vi.hoisted(() => ({
   bound: vi.fn(async () => Response.json({ released: true })),
   pots: vi.fn(async () => Response.json({ released: true })),
   legacy: vi.fn(),
+  bet: vi.fn(async () => "0xbet"),
+  waitingRelease: vi.fn(async () => true),
+  pause: { open: false },
   unresolved: vi.fn(async () => Response.json({ released: false }, { status: 409 })),
 }));
 const approvals = { claimId: "claim", proofSubmissionId: "proof", recipient: "fixture" };
@@ -22,9 +25,14 @@ vi.mock("@/app/api/escrow-v2/reconcile-release", () => ({ reconcileBoundRelease:
 vi.mock("@/app/api/escrow-v2/v4", () => ({
   isV4Task: (row: { escrowV2Version: number }) => row.escrowV2Version === 4,
   reconcileV4Release: fixtures.pots,
+  payWaitingRelease: fixtures.waitingRelease,
+}));
+vi.mock("@/lib/server-payouts", () => ({
+  serverPayoutsOpen: async () => fixtures.pause.open,
+  waitingPayouts: async () => ({ "pots:held": { proofSubmissionId: "proof" }, "don:4": { verified: true }, "escrow:9": {}, "direct:x": {} }),
 }));
 vi.mock("@/lib/campaign-unlock", () => ({ retryPendingUnlocks: async () => ({ retried: 0, settled: 0 }) }));
-vi.mock("@/lib/escrow", () => ({ releaseEscrow: fixtures.legacy }));
+vi.mock("@/lib/escrow", () => ({ releaseEscrow: fixtures.legacy, resolveDon: fixtures.bet }));
 
 it("reconciles outstanding confirmations on both rails without starting another transfer", async () => {
   vi.stubEnv("CRON_SECRET", "fixture-cron");
@@ -41,4 +49,19 @@ it("reconciles outstanding confirmations on both rails without starting another 
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("sends waiting bets and operator releases only while payouts are open, and always lists them", async () => {
+  vi.stubEnv("CRON_SECRET", "fixture-cron");
+  const run = async () => (await GET(new NextRequest("https://example.test/x", { headers: { authorization: "Bearer fixture-cron" } }))).json();
+  try {
+    const paused = await run();
+    expect([paused.payoutsOpen, paused.waiting]).toEqual([false, ["pots:held", "don:4", "escrow:9", "direct:x"]]);
+    expect(fixtures.waitingRelease).not.toHaveBeenCalled();
+    expect(fixtures.bet).not.toHaveBeenCalled();
+    fixtures.pause.open = true;
+    await run();
+    expect(fixtures.waitingRelease.mock.calls).toEqual([["held", "proof"]]);
+    expect(fixtures.bet.mock.calls).toEqual([[4, true]]);
+  } finally { fixtures.pause.open = false; vi.unstubAllEnvs(); }
 });

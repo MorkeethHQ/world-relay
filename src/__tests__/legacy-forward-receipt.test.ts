@@ -18,7 +18,7 @@ vi.mock("viem", async (original) => ({
 }));
 vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
-    get: async () => db.value,
+    get: async (key: string) => key === "payouts:server" ? '{"open":true}' : db.value,
     set: async (_key: string, value: string) => {
       if (db.unavailable) throw new Error("storage unavailable");
       db.value = value;

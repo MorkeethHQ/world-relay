@@ -32,6 +32,8 @@ import { recordCampaignCompletion } from "@/lib/campaign-unlock";
 import { getCampaign } from "@/lib/campaigns";
 import { isRealMoney, hasOnChainEscrow } from "@/lib/reward";
 import { recordReferralActivation } from "@/lib/referral";
+import { PAYOUT_WAITING_TEXT } from "@/lib/payout-waiting-text";
+import { isPayoutWaiting } from "@/lib/server-payouts";
 import { ownerRefusal, getAuthedAddress } from "@/lib/session";
 import { hasPrivateProof } from "@/lib/task-visibility";
 import { isHiddenTask, toApiTask } from "@/lib/task-serializer";
@@ -623,6 +625,8 @@ export async function POST(req: NextRequest) {
         title: "Proof verified!",
         body: task.rewardType === "points"
           ? `Your proof was accepted. ${Math.round(task.bountyUsdc)} points awarded.`
+          // On "usdc" the server pays, and the next message says when: sent or waiting.
+          : task.rewardType === "usdc" ? "Your proof was accepted."
           : `Your proof was accepted. $${task.bountyUsdc} USDC ready for release.`,
         taskId,
       }).catch(console.error);
@@ -825,6 +829,7 @@ export async function POST(req: NextRequest) {
   // release cleanly or clearly surface for manual review - never silent limbo.
   let escrowReleaseTxHash: string | null = null;
   let settlementNeedsReview = false;
+  let payoutWaiting = false;
   if (result.verdict === "pass" && taskIsFunded) {
     // Only an on-chain escrow id can be released on-chain. releaseEscrow returns
     // a hash ONLY when the payout forward is confirmed (see escrow.ts); a null
@@ -871,6 +876,13 @@ export async function POST(req: NextRequest) {
           body: `Your proof passed. The $${task.bountyUsdc} USDC releases when the poster confirms — auto-refund protection ends at the escrow deadline.`,
           taskId,
         }).catch(console.error);
+      }
+    } else if (await isPayoutWaiting(task)) {
+      // Payouts are paused. Nothing failed: the hourly job sends it once they open.
+      payoutWaiting = true;
+      await markSettlementPending(taskId).catch(console.error);
+      if (task.claimant) {
+        addNotification({ userId: task.claimant, type: "verified", title: "Payment waiting", body: PAYOUT_WAITING_TEXT, taskId }).catch(console.error);
       }
     } else {
       // Funded pass with no confirmed settlement: mark pending so the task never
@@ -925,6 +937,9 @@ export async function POST(req: NextRequest) {
     if (donResolveTxHash) {
       const winner = verified ? "runner" : "poster";
       postSettlementConfirmation(taskId, claim, task.bountyUsdc * 2, donResolveTxHash).catch(console.error);
+    } else if (verified && task.claimant && await isPayoutWaiting(task)) {
+      payoutWaiting = true;
+      addNotification({ userId: task.claimant, type: "verified", title: "Payment waiting", body: PAYOUT_WAITING_TEXT, taskId }).catch(console.error);
     }
   }
 
@@ -981,6 +996,7 @@ export async function POST(req: NextRequest) {
     attestationTxHash,
     escrowReleaseTxHash,
     settlementNeedsReview,
+    payoutWaiting,
     donResolveTxHash,
     locationVerified,
     pointsAwarded,

@@ -16,6 +16,9 @@ vi.mock("@/lib/store", () => ({ getTask: async () => ({ id: "t1", description: "
 vi.mock("@/lib/sse", () => ({ broadcastEvent: async () => {} }));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ ok: true }), getClientIp: () => "127.0.0.1" }));
 
+const pause = vi.hoisted(() => ({ open: true }));
+vi.mock("@/lib/server-payouts", () => ({ serverPayoutsOpen: async () => pause.open }));
+
 import { POST } from "@/app/api/tasks/[id]/escalate/route";
 import { SESSION_COOKIE, issueSessionToken } from "@/lib/session";
 
@@ -46,4 +49,12 @@ it("lets the signed-in helper assert and the signed-in poster dispute, using the
   expect(await call("dispute", STRANGER, POSTER)).toBe(200);
   expect(uma.disputeTaskAssertion).toHaveBeenCalledWith("t1", POSTER);
   expect(await call("settle", STRANGER, POSTER)).toBe(200);
+});
+it("spends nothing while payouts are paused and answers in plain words", async () => {
+  pause.open = false;
+  try {
+    expect(await call("assert", HELPER, HELPER)).toBe(200);
+    expect(await call("dispute", POSTER, POSTER)).toBe(200);
+    expect(sent()).toBe(0);
+  } finally { pause.open = true; }
 });

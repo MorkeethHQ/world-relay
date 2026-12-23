@@ -1,3 +1,4 @@
+import { serverPayoutsOpen } from "./server-payouts";
 import { createWalletClient, createPublicClient, http, encodeFunctionData, parseUnits, formatUnits } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { worldchain } from "viem/chains";
@@ -222,7 +223,7 @@ export async function createAgentTask(
 }
 
 export async function releaseAgentTask(onChainId: number): Promise<string | null> {
-  if (!isAgentEscrowEnabled()) return null;
+  if (!isAgentEscrowEnabled() || !await serverPayoutsOpen()) return null;
   const relayer = getRelayerClient();
   if (!relayer) return null;
 

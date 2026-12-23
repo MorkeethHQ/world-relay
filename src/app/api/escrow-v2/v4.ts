@@ -40,6 +40,10 @@ import { notifyPaymentReleased } from "@/lib/notifications";
 import { addNotification } from "@/lib/notifications-store";
 import { trackEvent } from "@/lib/track";
 import type { Task } from "@/lib/types";
+import { listForPerson, NEEDS_PERSON_SET } from "@/lib/needs-person";
+import { PAYOUT_WAITING_TEXT } from "@/lib/payout-waiting-text";
+import { getRedis } from "@/lib/redis";
+import { parkPayout, serverPayoutsOpen, unparkPayout } from "@/lib/server-payouts";
 
 /**
  * FavourPots (rail version 4) branch of /api/escrow-v2.
@@ -302,7 +306,16 @@ export async function handleV4(
       if (body.proofSubmissionId !== (task.proofSubmissionId ?? null)) return NextResponse.json({ error: stalePayment }, { status: 409 });
       const locked = await lockPaymentClaim(task.id, decidedFrom(task), task);
       if (!locked || !isWallet(locked.claimant)) return NextResponse.json({ error: stalePayment }, { status: 409 });
+      // Paused: the approval is saved and the hourly job sends it once payouts open.
+      if (!await serverPayoutsOpen()) {
+        if (!await parkPayout(`pots:${task.id}`, { proofSubmissionId: task.proofSubmissionId })) {
+          return NextResponse.json({ released: false, error: "Payouts are paused and this one could not be saved. Try again." }, { status: 503 });
+        }
+        addNotification({ userId: locked.claimant, type: "verified", title: "Payment waiting", body: PAYOUT_WAITING_TEXT, taskId: task.id }).catch(console.error);
+        return NextResponse.json({ released: false, waiting: true, message: "Payouts are paused. This payment is listed and goes out once when they open." }, { status: 202 });
+      }
       const hash = await serverReleaseFavour(id, locked.claimant, address);
+      await unparkPayout(`pots:${task.id}`);
       const updated = await bookRelease(locked, hash, id, rec.amount, rec.feeBps, true);
       return NextResponse.json({ released: !!updated, txHash: hash }, { status: updated ? 200 : 409 });
     }
@@ -381,6 +394,41 @@ export async function reconcileV4Release(task: Task, txHash?: string, withdrawFe
   }
   const updated = await bookRelease(task, confirmed, id, rec.amount, rec.feeBps, withdrawFees);
   return NextResponse.json(updated ? { released: true } : { released: false, error: "The chain shows payment. The app could not match it to an accepted proof and needs to reconcile it." }, { status: updated ? 200 : 409 });
+}
+
+/** Sends one operator release the pause held. Call it only while payouts are open. */
+export async function payWaitingRelease(taskId: string, proofSubmissionId: unknown): Promise<boolean> {
+  const ref = `pots:${taskId}`;
+  const task = await getTask(taskId);
+  if (task?.settlementTx || task?.escrowV2RefundTx) {
+    await unparkPayout(ref);
+    return !!task.settlementTx;
+  }
+  const id = task && idFor(task);
+  const rec = task && id ? await getFavourRecord(id, addressFor(task)) : null;
+  if (task && id && !rec) return false; // the chain could not be read: keep it waiting
+  if (task && id && rec?.status === FavourStatus.Released) {
+    // An earlier send landed and its reply was lost, or the poster paid.
+    const booked = (await reconcileV4Release(task, undefined, true)).ok;
+    if (booked) {
+      await unparkPayout(ref);
+      await getRedis()?.srem(NEEDS_PERSON_SET, `release:${taskId}`);
+    }
+    return booked;
+  }
+  const locked = task && rec?.status === FavourStatus.Funded && matchesRefundDeposit(task, rec) &&
+    typeof proofSubmissionId === "string" && proofSubmissionId === task.proofSubmissionId
+    ? await lockPaymentClaim(task.id, decidedFrom(task), task) : null;
+  if (!id || !rec || !locked || !isWallet(locked.claimant)) {
+    const redis = getRedis();
+    if (redis) await listForPerson(redis, `release:${taskId}`, "the favour changed while its payment waited");
+    await unparkPayout(ref);
+    return false;
+  }
+  // If this throws, the payment stays listed and the next run reads the chain first.
+  const hash = await serverReleaseFavour(id, locked.claimant, addressFor(locked));
+  await unparkPayout(ref);
+  return !!await bookRelease(locked, hash, id, rec.amount, rec.feeBps, true);
 }
 
 /** Cron sweep for a pinned version-4 task: refunds to the funder after the deadline. */

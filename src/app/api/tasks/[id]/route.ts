@@ -5,6 +5,7 @@ import { getAgent } from "@/lib/agents";
 import { isEscrowTaskFunded } from "@/lib/escrow";
 import { toApiTask, isHiddenTask } from "@/lib/task-serializer";
 import { CUSTODY_RETIRED } from "@/lib/custody";
+import { isPayoutWaiting } from "@/lib/server-payouts";
 
 // The detail view is the same allow list as the feed (toApiTask). It used to
 // be "everything except claimCode", which published the next private field
@@ -24,7 +25,10 @@ export async function GET(
   }
 
   const viewer = getAuthedAddress(req, Date.now());
-  return NextResponse.json({ task: toApiTask(task, viewer) }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
+  const apiTask = toApiTask(task, viewer);
+  // The helper only: their accepted work is done and the pause holds the money.
+  const payoutWaiting = apiTask.isClaimant && task.status === "completed" && task.rewardType !== "points" && await isPayoutWaiting(task);
+  return NextResponse.json({ task: payoutWaiting ? { ...apiTask, payoutWaiting } : apiTask }, { headers: { "Cache-Control": "private, no-store", Vary: "Cookie" } });
 }
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {

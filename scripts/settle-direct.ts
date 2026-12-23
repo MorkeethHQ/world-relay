@@ -15,6 +15,8 @@
  * escrow worker uses, and never gives it back after a failure or a lost reply.
  * A favour held that way needs a person to read the chain first.
  *
+ * The server payout pause (payouts:server) stops this script too.
+ *
  * Usage:
  *   npx tsx scripts/settle-direct.ts <taskId> [taskId...]          dry run
  *   npx tsx scripts/settle-direct.ts <taskId> [taskId...] --live   pay + mark settled
@@ -25,6 +27,7 @@ import { worldchain } from "viem/chains";
 import { config } from "dotenv";
 import { resolve } from "path";
 import { Redis } from "@upstash/redis";
+import { PAYOUTS_OPEN_LUA, SERVER_PAYOUTS_KEY, WAITING_KEY } from "../src/lib/server-payouts";
 
 config({ path: resolve(__dirname, "../.env.local") });
 
@@ -116,9 +119,20 @@ async function main() {
     // Same key and marker as src/lib/escrow.ts (FORWARD_NEEDS_PERSON).
     const ref = task.onChainId ?? `task:${task.id}`;
     const held = { released: true, forwarded: false, forwardTx: "needs-person", direct: task.id };
-    const mine = await redis.set(`settle:${ref}`, JSON.stringify(held), { nx: true });
-    if (!mine) { console.error(`HELD ${task.id}: a payment was already started or made. Check the chain. Nothing sent.`); continue; }
-    await redis.sadd("settle:needs-person", String(ref));
+    const waitingRef = task.onChainId != null ? `escrow:${ref}` : `direct:${task.id}`;
+    // One step: the pause is read, the payment is reserved and listed as unknown.
+    const mine = await redis.eval(PAYOUTS_OPEN_LUA + `
+      if not payoutsOpen(KEYS[2]) then
+        redis.call('HSETNX', KEYS[4], ARGV[3], '{}')
+        return -1
+      end
+      if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+      redis.call('SET', KEYS[1], ARGV[1])
+      redis.call('SADD', KEYS[3], ARGV[2])
+      return 1
+    `, [`settle:${ref}`, SERVER_PAYOUTS_KEY, "settle:needs-person", WAITING_KEY], [JSON.stringify(held), String(ref), waitingRef]);
+    if (mine === -1) { console.error(`WAITING ${task.id}: payouts are paused. Listed. Nothing sent.`); continue; }
+    if (mine !== 1) { console.error(`HELD ${task.id}: a payment was already started or made. Check the chain. Nothing sent.`); continue; }
     const tx = await wallet.writeContract({
       address: USDC_ADDRESS, abi: ERC20_ABI, functionName: "transfer",
       args: [task.claimant as `0x${string}`, parseUnits(task.bountyUsdc.toString(), 6)],
@@ -130,6 +144,7 @@ async function main() {
     }
     await redis.set(`settle:${ref}`, JSON.stringify({ ...held, forwarded: true, forwardTx: tx }));
     await redis.srem("settle:needs-person", String(ref));
+    await redis.hdel(WAITING_KEY, waitingRef);
     // Same fields markSettled() sets, so the reconcile cron sees it as done.
     const raw = await redis.get(`task:${task.id}`);
     const fresh = (typeof raw === "string" ? JSON.parse(raw) : raw) as StoredTask;

@@ -29,9 +29,11 @@ let db: Awaited<ReturnType<typeof startRedis>>;
 let step = 0;
 let crashAt: { step: number; phase: "before" | "after" } | null = null;
 let dead = false;
+let closeAt: ((step: number) => Promise<void>) | null = null;
 async function io<T>(run: () => Promise<T> | T): Promise<T> {
   if (dead) throw new Error("process is dead");
   const mine = ++step;
+  await closeAt?.(mine);
   const die = (phase: "before" | "after") => {
     if (crashAt?.step === mine && crashAt.phase === phase) { dead = true; throw new Error(`crash ${phase} step ${mine}`); }
   };
@@ -48,6 +50,14 @@ const redis = {
   del: (k: string) => io(() => db.raw("DEL", k)),
   sadd: (k: string, v: string) => io(() => db.raw("SADD", k, v)),
   srem: (k: string, v: string) => io(() => db.raw("SREM", k, v)),
+  hsetnx: (k: string, f: string, v: string) => io(() => db.raw("HSETNX", k, f, v)),
+  hdel: (k: string, f: string) => io(() => db.raw("HDEL", k, f)),
+  hget: (k: string, f: string) => io(() => db.raw("HGET", k, f)),
+  hexists: (k: string, f: string) => io(() => db.raw("HEXISTS", k, f)),
+  hgetall: (k: string) => io(async () => {
+    const flat = await db.raw("HGETALL", k) as string[];
+    return Object.fromEntries(flat.flatMap((f, i) => (i % 2 ? [] : [[f, flat[i + 1]]])));
+  }),
   smembers: (k: string) => io(() => db.raw("SMEMBERS", k)),
   eval: (s: string, keys: string[], args: Array<string | number>) => io(() => db.raw("EVAL", s, keys.length, ...keys, ...args)),
 };
@@ -57,11 +67,13 @@ const ABI = parseAbi([
   "function transfer(address to, uint256 amount) returns (bool)",
   "function releasePayment(uint256 id)",
   "function claimTask(uint256 id)",
+  "function refund(uint256 id)",
+  "function resolve(uint256 id, bool verified)",
   "function assertTruth(bytes, address, address, address, uint64, address, uint256, bytes32, bytes32)",
 ]);
 type Req = { nonce: number; fn: string; to?: string };
 type Tx = { hash: string; fn: string; to?: string; ok: boolean; block: number };
-let txs: Tx[] = [], nonce = 0, height = 100, finalized = 0, escrowStatus = 1, relayer = "";
+let txs: Tx[] = [], nonce = 0, height = 100, finalized = 0, escrowStatus = 1, betStatus = 1, relayer = "";
 let revertTransfers = 0, loseReply = false;
 const asReq = (data: `0x${string}`, n: number): Req => {
   const { functionName, args } = decodeFunctionData({ abi: ABI, data });
@@ -81,6 +93,8 @@ function mine(bytes: `0x${string}`): string {
   nonce++; height++;
   let ok = true;
   if (req.fn === "releasePayment") { ok = escrowStatus === 1; if (ok) escrowStatus = 2; }
+  if (req.fn === "refund") { ok = escrowStatus < 2; if (ok) escrowStatus = 3; }
+  if (req.fn === "resolve") { ok = betStatus === 1; if (ok) betStatus = 2; }
   if (req.fn === "claimTask") { ok = escrowStatus === 0; if (ok) escrowStatus = 1; }
   if (req.fn === "transfer" && revertTransfers > 0) { ok = false; revertTransfers--; }
   txs.push({ hash, fn: req.fn, to: req.to, ok, block: height });
@@ -90,6 +104,7 @@ function mine(bytes: `0x${string}`): string {
 const chain = {
   readContract: ({ functionName }: { functionName: string }) => io(() =>
     functionName === "getTask" ? { status: escrowStatus, claimant: relayer, bounty: BigInt(2_000_000) }
+      : functionName === "tasks" ? ["", "", "", BigInt(0), BigInt(0), BigInt(0), betStatus]
       : functionName === "balanceOf" ? BigInt(1_000_000_000) : BigInt(0)),
   prepareTransactionRequest: ({ data }: { data: `0x${string}` }) => io(() => asReq(data, nonce)),
   signTransaction: async (r: Req) => toHex(JSON.stringify(r)),
@@ -110,6 +125,9 @@ const row = async (k = ROW) => JSON.parse(String(await db.raw("GET", k) ?? "null
 const current = () => import("@/lib/escrow");
 const old = () => import("./fixtures/old-escrow-c56b9c2");
 /** The dead process is gone and its 2 minute lock has run out. */
+const open = () => db.raw("SET", "payouts:server", '{"open":true}');
+const close = () => db.raw("SET", "payouts:server", '{"open":false}');
+const wipe = async () => { await db.raw("FLUSHALL"); await open(); };
 const restart = async () => { dead = false; crashAt = null; step = 0; await db.raw("DEL", `settle:lock:${ID}`); };
 
 /** Runs the real operator script once, with its own argv. */
@@ -139,9 +157,9 @@ beforeAll(async () => {
 afterAll(async () => { if (HAS_REDIS) await db.stop(); vi.unstubAllEnvs(); });
 beforeEach(async () => {
   if (!HAS_REDIS) return;
-  await db.raw("FLUSHALL");
+  await wipe();
   world.redis = redis; world.chain = chain;
-  txs = []; nonce = 0; height = 100; finalized = 1_000_000; escrowStatus = 1; revertTransfers = 0; loseReply = false;
+  txs = []; nonce = 0; height = 100; finalized = 1_000_000; escrowStatus = 1; betStatus = 1; revertTransfers = 0; loseReply = false;
   step = 0; crashAt = null; dead = false;
   vi.stubEnv("XMTP_WALLET_KEY", KEY);
   vi.stubEnv("NEXT_PUBLIC_UMA_ORACLE_ADDRESS", "0x" + "56".repeat(20));
@@ -166,7 +184,7 @@ describe.skipIf(!HAS_REDIS)("a row the old worker left behind", () => {
   it("R2 a stop of the old worker at any step, then ten new workers: never two payments", async () => {
     let doubles = 0, crashes = 0;
     for (const phase of ["before", "after"] as const) for (let n = 1; n < 40; n++) {
-      await db.raw("FLUSHALL"); txs = []; nonce = 0; escrowStatus = 1; await restart();
+      await wipe(); txs = []; nonce = 0; escrowStatus = 1; await restart();
       crashAt = { step: n, phase };
       await (await old()).releaseEscrow(ID, RECIPIENT).catch(() => null);
       if (!dead) break;
@@ -246,7 +264,7 @@ describe.skipIf(!HAS_REDIS)("the current worker", () => {
     const counts: number[] = [];
     const { releaseEscrow } = await current();
     for (const phase of ["before", "after"] as const) for (let n = 1; n < 60; n++) {
-      await db.raw("FLUSHALL"); txs = []; nonce = 0; escrowStatus = 0; await restart();
+      await wipe(); txs = []; nonce = 0; escrowStatus = 0; await restart();
       crashAt = { step: n, phase };
       await releaseEscrow(ID, RECIPIENT).catch(() => null);
       if (!dead) break;
@@ -278,7 +296,7 @@ describe.skipIf(!HAS_REDIS)("the direct payment script", () => {
     const counts: number[] = [];
     for (const phase of ["before", "after"] as const) for (let n = 1; n < 20; n++) {
       const task = await db.raw("GET", `task:${TASK}`);
-      await db.raw("FLUSHALL"); await db.raw("SET", `task:${TASK}`, String(task).replace(/"settlementTx":"[^"]*"/, '"settlementTx":null').replace('"pendingRelease":false', '"pendingRelease":true'));
+      await wipe(); await db.raw("SET", `task:${TASK}`, String(task).replace(/"settlementTx":"[^"]*"/, '"settlementTx":null').replace('"pendingRelease":false', '"pendingRelease":true'));
       txs = []; nonce = 0; escrowStatus = 1; await restart();
       crashAt = { step: n, phase };
       await direct();
@@ -354,6 +372,117 @@ describe.skipIf(!HAS_REDIS)("unknown results reach the list for a person", () =>
       await releaseEscrow(ID, RECIPIENT);
       expect([paid(), await listed()]).toEqual([1, []]);
     } finally { chain.waitForTransactionReceipt = real; chain.getTransactionReceipt = look; }
+  });
+});
+
+describe.skipIf(!HAS_REDIS)("the server payout pause", () => {
+  const waiting = async () => (await db.raw("HKEYS", "payouts:waiting") as string[]).sort();
+  const many = async (n = 10) => { const { releaseEscrow } = await current(); await Promise.all(Array.from({ length: n }, () => releaseEscrow(ID, RECIPIENT))); };
+
+  it("S1 a missing, broken, closed or unreadable switch sends nothing and lists the payout", async () => {
+    for (const value of [null, "{", "true", "1", '"open"', '{"open":"true"}', '{"open":1}', '{"open":false}', "[]"]) {
+      await db.raw("DEL", "payouts:waiting", "payouts:server");
+      if (value !== null) await db.raw("SET", "payouts:server", value);
+      await many();
+      expect([value, txs.length, await waiting()]).toEqual([value, 0, [`escrow:${ID}`]]);
+    }
+    await open();
+    const get = redis.get;
+    redis.get = (k) => (k === "payouts:server" ? Promise.reject(new Error("unreadable")) : get(k));
+    try { await many(); } finally { redis.get = get; }
+    expect(txs.length).toBe(0);
+    await many(); await many();
+    expect([paid(), await waiting()]).toEqual([1, []]);
+  });
+
+  it("S2 the pause closes at each step of a payment: at most one, and exactly one after opening", async () => {
+    const { releaseEscrow } = await current();
+    const atClose = new Set<number>();
+    for (const crash of [false, true]) for (let n = 1; n < 60; n++) {
+      await wipe(); txs = []; nonce = 0; escrowStatus = 0; await restart();
+      let closed = false;
+      if (crash) crashAt = { step: n, phase: "after" };
+      closeAt = async (s) => { if (s === n && !closed) { closed = true; await close(); } };
+      try { await releaseEscrow(ID, RECIPIENT).catch(() => null); }
+      finally { closeAt = null; }
+      if (!closed) break;
+      await restart();
+      const before = paid();
+      const sends = txs.length;
+      for (let i = 0; i < 3; i++) await many();
+      expect([n, crash, paid(), txs.length]).toEqual([n, crash, before, sends]); // closed: nothing new leaves
+      if (!(await row())?.forwarded) expect(await waiting()).toEqual([`escrow:${ID}`]);
+      atClose.add(before);
+      await open();
+      for (let i = 0; i < 4; i++) await many();
+      expect([n, crash, paid(), await waiting()]).toEqual([n, crash, 1, []]);
+    }
+    expect(atClose).toEqual(new Set([0, 1]));
+  });
+
+  it("S3 a payment already on its way is booked while paused, and not sent again", async () => {
+    const { releaseEscrow } = await current();
+    const real = chain.waitForTransactionReceipt;
+    chain.waitForTransactionReceipt = async (a) => { if (txs.at(-1)?.fn === "transfer") throw new Error("timeout"); return real(a); };
+    try { expect(await releaseEscrow(ID, RECIPIENT)).toBeNull(); } finally { chain.waitForTransactionReceipt = real; }
+    await close();
+    expect(await releaseEscrow(ID, RECIPIENT)).toBe(txs.find((t) => t.fn === "transfer")!.hash);
+    expect([paid(), await waiting()]).toEqual([1, []]);
+  });
+
+  it("S4 the forward retry and the direct script wait, are listed, and pay once after opening", async () => {
+    await close();
+    await db.raw("SET", ROW, JSON.stringify({ released: true, forwarded: false, forwardTx: null, forwardRecipient: RECIPIENT }));
+    await (await current()).retryForward(ID, RECIPIENT);
+    expect([txs.length, await waiting()]).toEqual([0, [`escrow:${ID}`]]);
+    await db.raw("DEL", ROW, "payouts:waiting");
+    await direct();
+    expect([txs.length, await row(), await waiting()]).toEqual([0, null, [`escrow:${ID}`]]);
+    await open();
+    await direct(); await direct(); await many();
+    expect([paid(), await waiting()]).toEqual([1, []]);
+  });
+
+  it("S5 a held old row is for a person, so it does not promise to pay on opening", async () => {
+    await close();
+    await db.raw("SET", ROW, JSON.stringify({ released: true, forwarded: false, forwardTx: null }));
+    await many();
+    expect([await waiting(), await db.raw("SCARD", "settle:needs-person")]).toEqual([[], 1]);
+  });
+
+  it("S6 a bond is refused while paused and can be asked for again", async () => {
+    vi.resetModules();
+    const { assertTaskCompletion } = await import("@/lib/uma-oracle");
+    await close();
+    expect(await assertTaskCompletion(TASK, "x", RECIPIENT)).toBeNull();
+    expect([txs.length, await db.raw("SCARD", "settle:needs-person")]).toEqual([0, 0]);
+    await open();
+    expect(await assertTaskCompletion(TASK, "x", RECIPIENT)).not.toBeNull();
+    expect(txs.length).toBe(1);
+  });
+
+  it("S7 a bet result waits, keeps the first result, and resolves once", async () => {
+    vi.resetModules();
+    vi.stubEnv("NEXT_PUBLIC_DON_ADDRESS", "0x" + "78".repeat(20));
+    const { resolveDon } = await import("@/lib/escrow");
+    await close();
+    expect(await resolveDon(3, true)).toBeNull();
+    expect(await resolveDon(3, false)).toBeNull();
+    expect([txs.length, await waiting(), JSON.parse(String(await db.raw("HGET", "payouts:waiting", "don:3"))).verified]).toEqual([0, ["don:3"], true]);
+    await open();
+    loseReply = true;
+    await Promise.all(Array.from({ length: 10 }, () => resolveDon(3, true)));
+    await resolveDon(3, true);
+    expect([txs.filter((t) => t.fn === "resolve" && t.ok).length, await waiting()]).toEqual([1, []]);
+  });
+
+  it("S8 the operator release refuses to sign while paused, and a refund to the poster still goes out", async () => {
+    await close();
+    const { serverReleaseFavour } = await import("@/lib/favour-pots");
+    await expect(serverReleaseFavour(`0x${"1".repeat(64)}`, RECIPIENT as `0x${string}`, `0x${"2".repeat(40)}`)).rejects.toThrow("paused");
+    expect(txs.length).toBe(0);
+    expect(await (await current()).refundEscrow(ID)).toBe(txs[0]?.hash);
+    expect([txs[0].fn, txs[0].ok]).toEqual(["refund", true]);
   });
 });
 

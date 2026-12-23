@@ -1,3 +1,4 @@
+import { parkedPayout } from "@/lib/server-payouts";
 import { NextRequest, NextResponse } from "next/server";
 import { expireOpenTask, listTasks, markEscrowV2Refunded } from "@/lib/store";
 import { getRedis } from "@/lib/redis";
@@ -70,7 +71,10 @@ export async function GET(req: NextRequest) {
       task.rewardType === "usdc-v2" &&
       !task.settlementTx &&
       !task.escrowV2RefundTx &&
-      now > new Date(task.deadline).getTime() + ESCROW_V2_CONFIRM_GRACE_S * 1000 + FOURTEEN_DAYS
+      now > new Date(task.deadline).getTime() + ESCROW_V2_CONFIRM_GRACE_S * 1000 + FOURTEEN_DAYS &&
+      // An approved payment that only our own pause holds is not abandoned. The
+      // poster can still take the money back with their own refund button.
+      !await parkedPayout(`pots:${task.id}`).catch(() => true)
     ) {
       // Version 4 (FavourPots) tasks refund on their own contract; V2_1 tasks keep the V2_1 call.
       const target = await refundTarget(task).catch((err) => {

@@ -21,7 +21,7 @@ vi.mock("viem", async (original) => ({
 }));
 vi.mock("@/lib/redis", () => ({
   getRedis: () => ({
-    get: async (key: string) => db.get(key) ?? null,
+    get: async (key: string) => key === "payouts:server" ? '{"open":true}' : db.get(key) ?? null,
     set: async (key: string, value: string, options?: { nx?: boolean }) => {
       if (options?.nx && db.has(key)) return null;
       db.set(key, value);
