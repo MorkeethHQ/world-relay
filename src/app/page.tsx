@@ -215,7 +215,7 @@ export default function Home() {
         </div>
       )}
 
-      {authError && <div className="max-w-lg mx-auto px-6 py-4"><p role="alert" className="text-[14px] text-gray-700">{authError}</p>{!isInWorldApp && <WorldAppHandoff className="mt-3" />}</div>}
+      {authError && <div className="sign-in-handoff max-w-lg mx-auto px-6 py-4"><p role="alert" className="text-[14px] text-gray-700">{authError}</p>{!isInWorldApp && <WorldAppHandoff className="mt-3" />}</div>}
       <Feed userId={userId} verificationLevel={verificationLevel} onLogout={handleLogout} onReauth={handleVerify} />
     </div>
   );

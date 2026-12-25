@@ -155,3 +155,12 @@
 }
 
 .favour-ui .campaign-wordmark { font-size: 18px; font-weight: 750; letter-spacing: -0.04em; }
+
+/* After Sign in on a computer the code leads. Same condition as .desktop-handoff-qr, so a phone keeps its view. */
+@media (min-width: 640px) and (min-height: 640px) {
+  .favour-ui .sign-in-handoff { padding-top: 12px; padding-bottom: 0; text-align: center; }
+  .favour-ui .sign-in-handoff > div { gap: 8px; margin-top: 8px; }
+  .favour-ui .sign-in-handoff .desktop-handoff-qr { order: -1; gap: 4px; }
+  .favour-ui .sign-in-handoff .desktop-handoff-qr > div { padding: 0; border: 0; border-radius: 12px; overflow: hidden; }
+  .favour-ui .sign-in-handoff a.bg-white { min-height: 44px; border-color: #777; background: transparent; color: var(--favour-ink); }
+}
