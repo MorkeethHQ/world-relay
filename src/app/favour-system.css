@@ -39,12 +39,24 @@
  border-radius:999px;background:#f5f5f0;color:#141413;line-height:1.35;gap:20px;
  width:100%;align-items:center;text-align:left;
 }
-.favour-ui .stories-discovery .discovery-card-copy button>span{margin-left:auto;font-size:20px}
+.favour-ui .stories-discovery .discovery-card-copy button:not([class]){justify-content:center;text-align:center}
 .favour-ui .stories-discovery .discovery-card{border-color:var(--favour-border);border-radius:24px}
 .favour-ui .stories-discovery .discovery-card>img{height:260px;object-fit:cover;display:block}
 .favour-ui .stories-discovery .discovery-card-copy{padding:26px;gap:16px}
 .favour-ui .stories-discovery .discovery-card-copy h3{font-size:30px;letter-spacing:-.04em}
-.favour-ui .stories-discovery .campaign-builder-link{min-height:48px}
+/* Actions are pills with words, never a text with an arrow. */
+.action-pill,
+.favour-ui .stories-discovery .campaign-builder-link,
+.story-top button,.story-browse-nav button,.stories-empty>button,.project-proof-return{
+ display:inline-flex;align-items:center;justify-content:center;min-height:44px;width:auto;
+ padding:10px 18px;border:1px solid #777;border-radius:999px;background:transparent;
+ color:var(--favour-ink);font-size:14px;font-weight:700;line-height:1.3;text-align:center;text-decoration:none;
+}
+.favour-ui .stories-discovery .campaign-builder-link{min-height:52px;padding:12px 22px;font-size:15px}
+.story-top button{flex:none;border-color:rgba(255,255,255,.7);background:rgba(0,0,0,.3)}
+.story-top>strong{flex:1;min-width:0;font-size:16px;line-height:1.25}
+.project-proof-return{margin:12px 18px}
+.action-pill{margin:6px 0 10px}
 /* THE MONDAY CAMPAIGN. Same edges, corners and buttons as the campaign below it.
    One white button, the project itself. The answers are outlined rows. */
 .favour-ui .weekly-campaign{padding:24px 0}

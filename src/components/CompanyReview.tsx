@@ -15,7 +15,7 @@ function EvidenceImage({ url, number }: { url: string; number: number }) {
       // Use the existing owner-authorised URL directly; never send private proof
       // through a public image optimiser or a separate thumbnail service.
       <img src={url} alt={`Submitted proof image ${number}`} loading="lazy" referrerPolicy="no-referrer" onError={() => setUnavailable(true)} className="rounded-lg bg-gray-50" style={{ width: "100%", maxHeight: 240, objectFit: "contain" }} />}
-    <span className="mt-2 flex min-h-11 items-center text-sm underline">Open proof image {number} ↗</span>
+    <span className="action-pill">Open proof image {number}</span>
   </a>;
 }
 
@@ -49,7 +49,7 @@ export function CompanyReview({ id }: { id: string }) {
   }
   const latest = review?.decisions[0];
   return <div className="mx-auto max-w-2xl px-5 py-6 text-gray-900" style={{ fontFamily: "var(--favour-font)" }}>
-    <a href="/" className="inline-flex min-h-11 items-center text-sm text-gray-600">← Back to FAVOUR</a>
+    <a href="/" className="action-pill">Back to FAVOUR</a>
     <FavourPageHero title="See what the work tells you." image="/hero/desk.jpg" /><p className="mt-4 text-xs font-semibold uppercase tracking-widest text-gray-500">Company evidence · private</p>
     <h1 className="mt-2 text-3xl font-semibold tracking-tight">{review?.campaign.company || "Your campaign"}</h1>
     <p className="mt-3 text-sm leading-6 text-gray-600">Read the work, then record the decision it informs. Only the campaign owner can see this page. Saving a decision does not change a proof verdict or reward.</p>
@@ -78,7 +78,7 @@ export function CompanyReview({ id }: { id: string }) {
             </label>
             {e.images.map((url, i) => <EvidenceImage key={url} url={url} number={i + 1} />)}
             <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{e.note || "No written note accompanied this submission."}</p>
-            {evidenceUrl(e.note.trim()) && <a href={evidenceUrl(e.note.trim())!} target="_blank" rel="noopener noreferrer nofollow" className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold underline">Open submitted link ↗</a>}
+            {evidenceUrl(e.note.trim()) && <a href={evidenceUrl(e.note.trim())!} target="_blank" rel="noopener noreferrer nofollow" className="action-pill">Open submitted link</a>}
             <p className="mt-3 border-t border-gray-100 pt-3 text-xs leading-5 text-gray-500">Review reason: {e.reason}</p>
             {e.reviewReasons && <ol className="mt-2 list-decimal pl-5 text-xs text-gray-600 space-y-2">{e.reviewReasons.map((reason, i) => <li key={i}>{reason}</li>)}</ol>}
           </article>)}
@@ -98,7 +98,7 @@ export function CompanyReview({ id }: { id: string }) {
           <p className="text-xs text-gray-500">{new Date(entry.at).toLocaleString()}{entry.id === latest?.id ? " · latest" : ""}</p>
           <p className="mt-2 font-semibold">{entry.question}</p><p className="mt-2 whitespace-pre-wrap break-words leading-6">{entry.decision || "Question saved; no decision recorded yet."}</p>
           <p className="mt-2 text-xs text-gray-500">{entry.evidenceIds.length} linked pieces · owner statement</p>
-          <div className="mt-2 flex flex-wrap gap-x-4">{entry.evidenceIds.map((evidenceId, i) => <a key={evidenceId} href={`#evidence-${evidenceId}`} className="inline-flex min-h-11 items-center text-xs underline">Read evidence {i + 1} ↑</a>)}</div>
+          <div className="mt-2 flex flex-wrap gap-2">{entry.evidenceIds.map((evidenceId, i) => <a key={evidenceId} href={`#evidence-${evidenceId}`} className="action-pill">Read evidence {i + 1}</a>)}</div>
         </article>)}
       </section>}
     </>}

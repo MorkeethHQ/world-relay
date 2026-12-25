@@ -579,7 +579,7 @@ export function CompanyCampaignView({ id, tasks, completedIds, onJoin, onBack }:
               );
             })}
           </section>
-          {c.reviewWithinHours && <div className="rounded-2xl bg-white p-5 border border-gray-200"><h2 className="font-semibold">A clear answer to your work</h2><p className="mt-2 text-sm leading-6">The company commits to responding within {c.reviewWithinHours} hours after verification. Company responses and revision notes are private. You choose whether a use statement and credit become public. Original proofs can appear in review and History: remove private information before submitting. No cash is promised.</p><a href={`/companies/${encodeURIComponent(id)}/contributions`} className="inline-flex min-h-11 items-center underline text-sm">Return to your contributions →</a></div>}
+          {c.reviewWithinHours && <div className="rounded-2xl bg-white p-5 border border-gray-200"><h2 className="font-semibold">A clear answer to your work</h2><p className="mt-2 text-sm leading-6">The company commits to responding within {c.reviewWithinHours} hours after verification. Company responses and revision notes are private. You choose whether a use statement and credit become public. Original proofs can appear in review and History: remove private information before submitting. No cash is promised.</p><a href={`/companies/${encodeURIComponent(id)}/contributions`} className="action-pill">Return to your contributions</a></div>}
           <ContributionResponses id={id} onAvailability={setIntakePaused}/>
           <section aria-label="Reviewed work" className="flex flex-col gap-2">
             <h2 className="text-[13px] font-semibold text-gray-900">Reviewed work</h2>

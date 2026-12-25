@@ -14,7 +14,7 @@ export function WeeklyWalletBallot({campaignId,onReauth}:{campaignId?:string;onR
  {view.status==='open'&&<p>Results are provisional until the cutoff. No winner yet.</p>}{view.status==='tie'&&<p>The round ended in a tie. No winner.</p>}{view.status==='insufficient'&&<p>The round closed below its minimum. No winner.</p>}
  <p>{view.total} recorded wallet {view.total===1?'ballot':'ballots'}.</p>{view.candidates.length>0&&<ul>{view.candidates.map(c=><li key={c.id}>{c.name} · {c.votes} wallet {c.votes===1?'ballot':'ballots'}</li>)}</ul>}
  {view.myBallot?<p>Your wallet’s ballot is saved for this round. It cannot be changed or cast again.</p>:campaignId&&view.status==='open'?<><p>{view.eligible?'Your accepted review makes this project eligible for your wallet ballot.':'An accepted review of this project is required. You cannot vote for your own campaign.'}</p><button className="project-primary" type="button" disabled={busy||!view.eligible} onClick={()=>void cast()}>{busy?'Saving ballot…':'Cast my wallet ballot for this project'}</button></>:null}
- <div className="project-actions"><button type="button" className="project-outline" onClick={()=>setRound(view.previous)}>← Previous week</button>{round&&<button type="button" className="project-outline" onClick={()=>setRound(undefined)}>Current week →</button>}</div></>}
+ <div className="project-actions"><button type="button" className="project-outline" onClick={()=>setRound(view.previous)}>Previous week</button>{round&&<button type="button" className="project-outline" onClick={()=>setRound(undefined)}>Current week</button>}</div></>}
  {error&&<p role="alert">{error} <button type="button" className="project-outline" onClick={()=>setVersion(v=>v+1)}>Reload ballots</button></p>}
  </section>;
 }

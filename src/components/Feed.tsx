@@ -1345,7 +1345,7 @@ export function Feed({ userId, verificationLevel, onLogout, onReauth }: { userId
     // Return/Done/Cancel leave no duplicate step behind. Other entries are untouched.
     const leaveProof = (to: "board" | "welcome" | "project-reviews") => { if (proofFrom === "project-reviews" && isProjectProofEntry(window.history.state)) window.history.back(); setView(to === "project-reviews" ? "project-reviews" : to === "welcome" && welcome ? "welcome" : "board"); fetchTasks(); setContribRefresh((n) => n + 1); setWelcomeKey((n) => n + 1); };
     const leaveProjectProofForBoard = () => { if (proofFrom === "project-reviews" && isProjectProofEntry(window.history.state)) window.history.replaceState(null, "", "/"); };
-    return <div className={proofFrom === "welcome" || proofFrom === "project-reviews" ? "stories-proof" : undefined}>{proofFrom === "project-reviews" && <button type="button" className="project-proof-return" onClick={() => leaveProof("project-reviews")}>← Return to project campaign</button>}<SubmitProof task={selectedTask} userId={userId} initialNote={proofFrom === "project-reviews" ? projectProofNote : undefined} projectReviewReturn={proofFrom === "project-reviews"} onDone={() => leaveProof(proofFrom === "project-reviews" ? "project-reviews" : "board")} onCancel={() => leaveProof(proofFrom)} onWelcome={proofFrom === "welcome" ? () => leaveProof("welcome") : undefined} onCreateTask={() => { leaveProjectProofForBoard(); setPostCampaignId(null); setView("post"); }} onJudge={() => { leaveProjectProofForBoard(); setView("jury"); }} onReauth={onReauth} /></div>;
+    return <div className={proofFrom === "welcome" || proofFrom === "project-reviews" ? "stories-proof" : undefined}>{proofFrom === "project-reviews" && <button type="button" className="project-proof-return" onClick={() => leaveProof("project-reviews")}>Return to project campaign</button>}<SubmitProof task={selectedTask} userId={userId} initialNote={proofFrom === "project-reviews" ? projectProofNote : undefined} projectReviewReturn={proofFrom === "project-reviews"} onDone={() => leaveProof(proofFrom === "project-reviews" ? "project-reviews" : "board")} onCancel={() => leaveProof(proofFrom)} onWelcome={proofFrom === "welcome" ? () => leaveProof("welcome") : undefined} onCreateTask={() => { leaveProjectProofForBoard(); setPostCampaignId(null); setView("post"); }} onJudge={() => { leaveProjectProofForBoard(); setView("jury"); }} onReauth={onReauth} /></div>;
   }
 
   if (view === "detail" && selectedTask) {
@@ -4444,12 +4444,12 @@ function TaskDetail({
                   href={`https://worldscan.org/tx/${currentTask.attestationTxHash}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 text-xs text-gray-900 underline underline-offset-2 min-h-[44px]"
+                  className="action-pill gap-1.5"
                 >
                   <svg className="shrink-0" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="2" y="7" width="20" height="14" rx="2" ry="2" /><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
                   </svg>
-                  On-chain attestation →
+                  On-chain attestation
                 </a>
               </div>
             )}

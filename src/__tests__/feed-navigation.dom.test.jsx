@@ -79,7 +79,7 @@ test('actual Feed project proof -> accepted -> Create -> actual QuickPost cancel
  await projectProof();await submitProof();expect(button('+ Post a favour')).toBeTruthy();
  await click('+ Post a favour');expect(window.location.search).toBe('');expect(window.history.state?.favourProjectProof).not.toBe(true);
  await click('Cancel');
- expect(button('Explore projects ↗')).toBeTruthy();
+ expect(button('Explore projects')).toBeTruthy();
  expect(calls.filter(c=>c.path==='/api/verify-proof')).toHaveLength(1);
 });
 
@@ -87,7 +87,7 @@ test('actual Feed project proof -> jury-cap response -> actual Judge -> board cl
  await projectProof();verification={error:'SYNTHETIC daily cap; judge instead',nextAction:'jury'};
  await submitProof();await click('Judge proofs instead');
  expect(window.location.pathname+window.location.search).toBe('/');expect(window.history.state?.favourProjectProof).not.toBe(true);
- await act(async()=>host.querySelector('button[aria-label=Close]').click());await flush();expect(button('Explore projects ↗')).toBeTruthy();
+ await act(async()=>host.querySelector('button[aria-label=Close]').click());await flush();expect(button('Explore projects')).toBeTruthy();
 });
 
 test('actual Feed board proof opened by the real pending-mission handoff ignores a stale project marker',async()=>{
@@ -95,10 +95,10 @@ test('actual Feed board proof opened by the real pending-mission handoff ignores
  window.history.replaceState({favourProjectProof:true},'','/');
  localStorage.setItem(PENDING_MISSION_KEY,JSON.stringify({id:boardTask.id,date:new Date().toISOString().slice(0,10)}));
  root=createRoot(host);await act(async()=>root.render(React.createElement(Feed,{userId:ALICE,verificationLevel:'wallet'})));await flush();
- expect(host.textContent).toContain('Answer');expect(button('← Return to project campaign')).toBeFalsy();
+ expect(host.textContent).toContain('Answer');expect(button('Return to project campaign')).toBeFalsy();
  await enter(host.querySelector('textarea'),'A synthetic answer for the board favour');await submitProof();
  const back=vi.spyOn(window.history,'back');await click('Discover more favours');
- expect(back).not.toHaveBeenCalled();expect(button('Explore projects ↗')).toBeTruthy();back.mockRestore();
+ expect(back).not.toHaveBeenCalled();expect(button('Explore projects')).toBeTruthy();back.mockRestore();
 });
 
 test('actual Feed sign-in preserves visible active finding and separately retains the other project account draft',async()=>{
@@ -108,15 +108,15 @@ test('actual Feed sign-in preserves visible active finding and separately retain
  localStorage.setItem('favour:project-finding:'+ALICE+':draft_two',JSON.stringify({...stored,did:'Older saved second-project action'}));
  localStorage.setItem('favour:project-finding:'+ALICE+':draft_other',JSON.stringify({...stored,did:'Keep separate other-project account text'}));
  await enter(host.querySelectorAll('textarea')[0],'Unsigned first-project action');await enter(host.querySelectorAll('textarea')[1],'Unsigned first-project finding with details');
- await click('Next →');
+ await click('Next');
  const fields=host.querySelectorAll('textarea');expect(fields[0].value).toBe('');
  await enter(fields[0],'Currently visible unsigned action');await enter(fields[1],'Currently visible unsigned finding with details');
  await act(async()=>host.querySelector('input[name=outcome]').click());await click('Sign in to continue');
  expect(host.querySelectorAll('textarea')[0].value).toBe('Currently visible unsigned action');
  expect(host.querySelectorAll('textarea')[1].value).toBe('Currently visible unsigned finding with details');
  expect(JSON.parse(localStorage.getItem('favour:project-finding:'+ALICE+':draft_other')).did).toBe('Keep separate other-project account text');
- await click('← Previous');expect(host.querySelectorAll('textarea')[0].value).toBe('An older saved account action');
- await click('Next →');expect(host.querySelectorAll('textarea')[0].value).toBe('Currently visible unsigned action');
+ await click('Previous');expect(host.querySelectorAll('textarea')[0].value).toBe('An older saved account action');
+ await click('Next');expect(host.querySelectorAll('textarea')[0].value).toBe('Currently visible unsigned action');
 });
 
 

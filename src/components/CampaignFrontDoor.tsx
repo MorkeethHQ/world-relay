@@ -49,7 +49,7 @@ export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, o
           <p className="campaign-kicker">Open campaign · By FAVOUR</p>
           <h3>{hero.name}</h3>
           <p>Do a small real task, show your work, get it accepted.</p>
-          <button type="button" onClick={onOpenWelcome} disabled={!welcome} aria-disabled={!welcome}>{welcomeLoading ? "Loading campaign…" : !welcome ? "Campaign unavailable" : signedIn && done > 0 ? "Continue campaign" : "Explore campaign"} <span aria-hidden>↗</span></button>
+          <button type="button" onClick={onOpenWelcome} disabled={!welcome} aria-disabled={!welcome}>{welcomeLoading ? "Loading campaign…" : !welcome ? "Campaign unavailable" : signedIn && done > 0 ? "Continue campaign" : "Explore campaign"}</button>
         </div>
       </article>
       <UsdcEntryCard onPost={onPostPaid} />
@@ -59,10 +59,10 @@ export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, o
       <p className="story-home-credit">Photos illustrate the favours. They are not submitted proof.</p>
       <div className="campaign-grid-heading"><h3>More campaigns</h3><p>Each campaign has a purpose and its own work.</p></div>
       <div className="discovery-grid">
-        {onOpenProjectReviews && <article className="discovery-card project-review-hub"><img src="/hero/desk.jpg" alt="A workspace, illustrating project reviews" /><div className="discovery-card-copy"><p className="campaign-kicker">A FAVOUR campaign · project reviews</p><h3>Try a project.<br/>Leave a useful finding.</h3><p>Open a project, try its request and send an honest review. Return to the organiser’s response. Points are for accepted proof, not positive opinions.</p><button type="button" onClick={onOpenProjectReviews}>Explore projects <span aria-hidden>↗</span></button></div></article>}
+        {onOpenProjectReviews && <article className="discovery-card project-review-hub"><img src="/hero/desk.jpg" alt="A workspace, illustrating project reviews" /><div className="discovery-card-copy"><p className="campaign-kicker">A FAVOUR campaign · project reviews</p><h3>Try a project.<br/>Leave a useful finding.</h3><p>Open a project, try its request and send an honest review. Return to the organiser’s response. Points are for accepted proof, not positive opinions.</p><button type="button" onClick={onOpenProjectReviews}>Explore projects</button></div></article>}
         <article className="discovery-card token-preview-card">
           <img src="/hero/couple.jpg" alt="People sharing ideas, illustrating a campaign plan" />
-          <div className="discovery-card-copy"><p className="campaign-kicker">Campaign example · Planning only</p><h3>Shape a FAVOUR token launch.</h3><p>Try a real favour, examine the proof, then tell us what a completion token should record. Your feedback would shape the plan.</p><div className="discovery-reward">No token exists here. No token or payment is promised.</div><button type="button" onClick={onOpenDemo}>See the three steps <span aria-hidden>↗</span></button></div>
+          <div className="discovery-card-copy"><p className="campaign-kicker">Campaign example · Planning only</p><h3>Shape a FAVOUR token launch.</h3><p>Try a real favour, examine the proof, then tell us what a completion token should record. Your feedback would shape the plan.</p><div className="discovery-reward">No token exists here. No token or payment is promised.</div><button type="button" onClick={onOpenDemo}>See the three steps</button></div>
         </article>
         {cards.map((campaign) => {
           const ended = Date.parse(campaign.endsAt) <= Date.now();
@@ -70,13 +70,13 @@ export function CampaignStageCards({ stage, welcome, welcomeLoading, signedIn, o
             <img src={campaign.id === "relay-launch" ? "/campaign-friends.jpg" : campaign.heroImage || "/campaign-friends.jpg"} alt={campaign.id === "relay-launch" ? "Friends spending time together outdoors" : campaign.name} />
             <div className="discovery-card-copy"><p className="campaign-kicker">{ended ? "Past campaign" : "By FAVOUR"}</p><h3>{campaign.name}</h3><p>{campaign.tagline.replaceAll("—", ",")}</p>
               <div className="discovery-reward">{campaign.rewardKind === "points" ? `${campaign.rewardPerTask} points` : `${campaign.rewardPerTask} USDC`} per accepted favour{ended && <small>Campaign ended {new Date(campaign.endsAt).toLocaleDateString("en-GB", {month: "short", year: "numeric"})}. Rewards are historical.</small>}</div>
-              <button type="button" onClick={() => onOpenCampaign(campaign)}>{ended ? "View campaign" : "Explore campaign"} <span aria-hidden>↗</span></button>
+              <button type="button" onClick={() => onOpenCampaign(campaign)}>{ended ? "View campaign" : "Explore campaign"}</button>
             </div>
           </article>;
         })}
-        {c && <article className="discovery-card"><img src="/campaign-friends.jpg" alt="People sharing time together" /><div className="discovery-card-copy"><p className="campaign-kicker">Company campaign</p><h3>{c.campaign.company}</h3><CompanyTrust c={c.campaign} /><ProductLine c={c.campaign} /><p>{c.campaign.brief}</p><div className="discovery-reward">{c.campaign.rewardPerPiecePoints} points per accepted piece · {c.openPieces} pieces open</div><button type="button" onClick={() => onOpenCompany(c.campaign.id)}>Explore campaign <span aria-hidden>↗</span></button></div></article>}
+        {c && <article className="discovery-card"><img src="/campaign-friends.jpg" alt="People sharing time together" /><div className="discovery-card-copy"><p className="campaign-kicker">Company campaign</p><h3>{c.campaign.company}</h3><CompanyTrust c={c.campaign} /><ProductLine c={c.campaign} /><p>{c.campaign.brief}</p><div className="discovery-reward">{c.campaign.rewardPerPiecePoints} points per accepted piece · {c.openPieces} pieces open</div><button type="button" onClick={() => onOpenCompany(c.campaign.id)}>Explore campaign</button></div></article>}
       </div>
-      <button type="button" className="campaign-builder-link" onClick={onForCompanies}>For teams: plan a campaign <span aria-hidden>↗</span></button>
+      <button type="button" className="campaign-builder-link" onClick={onForCompanies}>For teams: plan a campaign</button>
     </section>
   );
 }
@@ -88,11 +88,11 @@ export function TokenLaunchPreviewView({ onBack, onWelcome }: { onBack: () => vo
     ["Shape the token plan", "Tell us whether a completion token would help you trust the work, and what it must never imply."],
   ];
   return <div className="token-preview-page">
-    <button type="button" className="token-preview-back" onClick={onBack}>← Campaigns</button>
+    <button type="button" className="token-preview-back" onClick={onBack}>Back to campaigns</button>
     <FavourPageHero title="Shape the next chapter." image="/campaign-coffee.jpg" /><div className="token-preview-hero"><p className="campaign-kicker">Campaign example · Planning only</p><h1>Shape a FAVOUR token launch.</h1><p>One question runs through all three steps: what should a record of completed favours mean to the people who did the work?</p></div>
     <p className="token-preview-note">This is an example of a connected campaign. It is not open for contributions. There is no FAVOUR token, token reward, sale, mint or payment in this example.</p>
     <ol className="token-preview-steps">{steps.map(([title, description], i) => <li key={title}><span>0{i + 1}</span><div><h2>{title}</h2><p>{description}</p></div></li>)}</ol>
-    <button type="button" className="token-preview-action" onClick={onWelcome}>Try the open Welcome campaign <span aria-hidden>↗</span></button>
+    <button type="button" className="token-preview-action" onClick={onWelcome}>Try the open Welcome campaign</button>
   </div>;
 }
 
