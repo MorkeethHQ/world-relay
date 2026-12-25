@@ -1,4 +1,5 @@
 import { serverPayoutsOpen } from "./server-payouts";
+import { worldAppId } from "./world-app-link";
 
 const NOTIFICATION_API = "https://developer.worldcoin.org/api/v2/minikit/send-notification";
 
@@ -9,7 +10,7 @@ async function sendNotification(
   path?: string
 ): Promise<boolean> {
   const apiKey = process.env.WORLD_NOTIFICATION_API_KEY;
-  const appId = process.env.NEXT_PUBLIC_WORLD_APP_ID;
+  const appId = worldAppId();
 
   if (!apiKey || !appId) return false;
 

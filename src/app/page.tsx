@@ -124,6 +124,7 @@ export default function Home() {
     // user cancels, surface an error and let them retry. Never silently mint a
     // dev_ user, and never advance to a "verified" screen without a real auth.
     if (MiniKit.isInstalled()) {
+      setIsInWorldApp(true); // MiniKit was not ready yet when this page first asked
       try {
         const result = await MiniKit.walletAuth({
           nonce: await walletNonce(),

@@ -35,7 +35,8 @@ export function WorldAppHandoff({ className = "" }: WorldAppHandoffProps) {
         <div className="rounded-2xl border border-gray-200 bg-white p-3">
           <QRCodeSVG
             value={href}
-            size={112}
+            size={136}
+            marginSize={4}
             bgColor="#ffffff"
             fgColor="#191c20"
             level="M"
