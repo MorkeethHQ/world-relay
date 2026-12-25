@@ -26,7 +26,7 @@ export function WorldAppHandoff({ className = "" }: WorldAppHandoffProps) {
             body: JSON.stringify({ event: "world_app_handoff_clicked" }),
           }).catch(() => {});
         }}
-        className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-gray-200 bg-white px-5 text-[14px] font-semibold text-gray-900 active:scale-[0.98]"
+        className="min-h-[54px] inline-flex items-center justify-center rounded-full border border-gray-200 bg-white px-5 text-[14px] font-semibold text-gray-900 active:scale-[0.98]"
       >
         Open in World App
       </a>
