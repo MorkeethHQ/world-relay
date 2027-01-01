@@ -5,7 +5,7 @@ import { getRedis } from "@/lib/redis";
 import { trackVisitor, trackEvent } from "@/lib/track";
 import { issueSessionToken, ownerRefusal, getAuthedAddress, SESSION_COOKIE, SESSION_TTL_MS } from "@/lib/session";
 import { attributeReferral } from "@/lib/referral";
-import { SIWE_COOKIE, SIWE_PREFIX } from "@/lib/wallet-challenge";
+import { SIWE_COOKIE, SIWE_PREFIX, isSignInForOrigin } from "@/lib/wallet-challenge";
 
 const VERIFIED_PREFIX = "verified:";
 const NULLIFIER_PREFIX = "nullifier:";
@@ -163,7 +163,7 @@ export async function POST(req: NextRequest) {
     if (!nonce) return NextResponse.json({ error: "Sign-in challenge expired. Please try again." }, { status: 401 });
     try {
       const message = parseSiweMessage(body.message);
-      if (message.domain !== req.nextUrl.host || message.uri && new URL(message.uri).origin !== req.nextUrl.origin) return NextResponse.json({ error: "Sign-in was issued for another app." }, { status: 401 });
+      if (!isSignInForOrigin(message.domain, req.nextUrl.origin) || message.uri && new URL(message.uri).origin !== req.nextUrl.origin) return NextResponse.json({ error: "Sign-in was issued for another app." }, { status: 401 });
       const redis = getRedis()!;
       if (await redis.get(`${SIWE_PREFIX}${nonce}`) !== req.nextUrl.origin) return NextResponse.json({ error: "Sign-in challenge expired. Please try again." }, { status: 401 });
       const proof = await verifySiweMessage(body, nonce, "Sign in to FAVOUR");
