@@ -57,6 +57,14 @@
 .story-top>strong{flex:1;min-width:0;font-size:16px;line-height:1.25}
 .project-proof-return{margin:12px 18px}
 .action-pill{margin:6px 0 10px}
+/* The game sits right under the first campaign, with the gap the cards have between them. */
+.real-or-not{margin-top:16px}
+.favour-ui .stories-discovery .real-or-not{grid-template-columns:minmax(0,1fr)}
+@media(min-width:701px){
+ .real-or-not .discovery-card{display:grid;min-height:340px;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .favour-ui .stories-discovery .real-or-not .discovery-card>img{height:0;min-height:100%}
+ .real-or-not .discovery-card-copy{justify-content:center}
+}
 /* THE MONDAY CAMPAIGN. Same edges, corners and buttons as the campaign below it.
    One white button, the project itself. The answers are outlined rows. */
 .favour-ui .weekly-campaign{padding:24px 0}

@@ -90,6 +90,13 @@ test('actual Feed project proof -> jury-cap response -> actual Judge -> board cl
  await act(async()=>host.querySelector('button[aria-label=Close]').click());await flush();expect(button('Explore projects')).toBeTruthy();
 });
 
+test.each([['signed in',ALICE],['signed out',null]])('home has a door to Real or Not when %s, and Close leads back to it',async(_name,userId)=>{
+ await act(async()=>root.unmount());window.history.replaceState(null,'','/');
+ root=createRoot(host);await act(async()=>root.render(React.createElement(Feed,{userId,verificationLevel:userId?'wallet':null})));await flush();
+ await click('Play');expect(host.querySelector('button[aria-label=Close]')).toBeTruthy();expect(button('Explore projects')).toBeFalsy();
+ await act(async()=>host.querySelector('button[aria-label=Close]').click());await flush();expect(button('Play')).toBeTruthy();
+});
+
 test('actual Feed board proof opened by the real pending-mission handoff ignores a stale project marker',async()=>{
  await act(async()=>root.unmount());
  window.history.replaceState({favourProjectProof:true},'','/');

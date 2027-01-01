@@ -263,7 +263,7 @@ export function JuryMode({
 
       {/* Inside the one Review feature: proofs the automatic check flagged, which
           qualified reviewers decide. Not a second entry on the board. */}
-      <a href="/jury/appeals" className="mx-5 mb-3 min-h-[44px] flex items-center justify-center rounded-full border border-gray-300 bg-white text-[14px] font-semibold text-gray-900">Decide flagged proofs</a>
+      {!showIntro && <a href="/jury/appeals" className="mx-5 mb-3 min-h-[44px] flex items-center justify-center rounded-full border border-gray-300 bg-white text-[14px] font-semibold text-gray-900">Decide flagged proofs</a>}
 
       {notSaved && (
         <div className="mx-5 mb-2 rounded-2xl bg-gray-900 px-4 py-3" role="alert">
@@ -289,7 +289,7 @@ export function JuryMode({
       )}
 
       {/* Said up front, not only at the reveal: some cards are fakes on purpose. */}
-      <p className="px-5 pb-2 text-[12px] text-gray-500">Some cards are AI-made decoys. Call them Not.</p>
+      {!showIntro && <p className="px-5 pb-2 text-[12px] text-gray-500">Some cards are AI-made decoys. Call them Not.</p>}
 
       {practice && (
         <div className="mx-5 mb-2 rounded-2xl bg-gray-100 px-4 py-2.5" role="status">
@@ -301,7 +301,7 @@ export function JuryMode({
       {/* Card stage */}
       <div className="flex-1 relative px-5 pb-2 overflow-hidden">
         {showIntro ? (
-          <div className="absolute inset-0 flex flex-col px-1">
+          <div className="absolute inset-0 mx-auto max-w-lg flex flex-col px-5">
             <style>{`
               @keyframes juryDemoTilt {0%,12%{transform:translateX(0) rotate(0)}28%,40%{transform:translateX(34px) rotate(9deg)}56%,60%{transform:translateX(0) rotate(0)}76%,88%{transform:translateX(-34px) rotate(-9deg)}100%{transform:translateX(0) rotate(0)}}
               @keyframes juryStampReal {0%,16%{opacity:0}28%,44%{opacity:1}58%,100%{opacity:0}}
@@ -313,22 +313,24 @@ export function JuryMode({
               .jury-step{opacity:0;animation:juryStepIn .32s ease-out forwards}
               @media (prefers-reduced-motion: reduce){.jury-demo,.jury-stamp-real,.jury-stamp-not,.jury-step{animation:none}.jury-step{opacity:1}}
             `}</style>
-            <div className="flex-1 flex items-center justify-center">
+            <div className="flex-1 min-h-0 flex items-center justify-center">
               <div className="jury-demo relative w-[188px] h-[236px] rounded-3xl bg-white border border-gray-200 shadow-lg overflow-hidden">
                 <div className="px-4 pt-4">
-                  <span className="text-[10px] uppercase tracking-wide text-gray-400 font-semibold">the favour</span>
-                  <p className="text-[13px] font-semibold text-gray-900 leading-snug mt-1">Water the neighbour&rsquo;s plants</p>
+                  <span className="text-[10px] uppercase tracking-wide text-gray-400 font-semibold">Example favour</span>
+                  <p className="text-[13px] font-semibold text-gray-900 leading-snug mt-1">Make somebody a coffee</p>
                 </div>
-                <div className="absolute bottom-0 inset-x-0 h-28 bg-gray-100" />
-                <div className="jury-stamp-real absolute bottom-8 left-3 rotate-[-12deg] border-4 border-green-500 text-green-500 font-black text-xl px-2.5 py-0.5 rounded-lg bg-white/70">REAL</div>
-                <div className="jury-stamp-not absolute bottom-8 right-3 rotate-[12deg] border-4 border-red-500 text-red-500 font-black text-xl px-2.5 py-0.5 rounded-lg bg-white/70">NOT</div>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src="/hero/coffee.jpg" alt="" className="absolute bottom-0 inset-x-0 w-full object-cover" style={{ height: 150 }} />
+                <div className="jury-stamp-real absolute bottom-8 left-3 rotate-[-12deg] border-4 border-green-500 text-green-500 font-black text-xl px-2.5 py-0.5 rounded-lg" style={{ background: "#fff" }}>REAL</div>
+                <div className="jury-stamp-not absolute bottom-8 right-3 rotate-[12deg] border-4 border-red-500 text-red-500 font-black text-xl px-2.5 py-0.5 rounded-lg" style={{ background: "#fff" }}>NOT</div>
               </div>
             </div>
-            <div className="space-y-3 pb-1">
+            <div className="space-y-3 pb-5">
               {[
-                "Every photo is a real proof — but it may be pinned to the wrong favour.",
-                "Swipe right if the photo proves THIS favour. Left if it doesn't match.",
-                "Call it right and you earn a point. Up to 20 a day.",
+                "You see a favour, and the proof somebody sent for it.",
+                "Does the proof show that favour? Swipe right for real, left for not.",
+                "Some proofs sit under the wrong favour. A few are made by AI. Swipe left on both.",
+                "Each right call is a point, up to 20 points a day.",
               ].map((t, i) => (
                 <div key={i} className="jury-step flex items-start gap-3" style={{ animationDelay: `${0.1 + i * 0.09}s` }}>
                   <span className="mt-0.5 w-5 h-5 rounded-full bg-gray-900 text-white text-[11px] font-bold flex items-center justify-center shrink-0">{i + 1}</span>
@@ -336,7 +338,7 @@ export function JuryMode({
                 </div>
               ))}
             </div>
-            <button onClick={dismissIntro} className="mb-6 mt-4 w-full py-3.5 rounded-xl bg-gray-900 text-white text-sm font-semibold active:scale-[0.98] transition-transform" style={{ marginBottom: "calc(env(safe-area-inset-bottom, 0px) + 24px)" }}>
+            <button onClick={dismissIntro} className="mb-6 mt-5 w-full shrink-0 min-h-[52px] rounded-full bg-gray-900 text-white text-[16px] font-semibold active:scale-[0.98] transition-transform" style={{ marginBottom: "calc(env(safe-area-inset-bottom, 0px) + 24px)" }}>
               Start judging
             </button>
           </div>
@@ -386,7 +388,7 @@ export function JuryMode({
               <>
                 <p className="text-2xl font-bold text-gray-900">All judged</p>
                 <p className="text-sm text-gray-400">No proofs to judge right now. Complete some favours and come back.</p>
-                <button onClick={onClose} className="mt-3 px-6 py-3 rounded-xl bg-gray-900 text-white text-sm font-semibold active:scale-95 transition-transform">
+                <button onClick={onClose} className="w-full max-w-xs min-h-[48px] rounded-full bg-gray-900 text-white text-[15px] font-semibold active:scale-95 transition-transform">
                   Back to favours
                 </button>
               </>
